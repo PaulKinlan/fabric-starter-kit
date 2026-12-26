@@ -84,6 +84,7 @@ for (const btn of document.querySelectorAll("[data-revoke-agent]")) {
 }
 
 let activeClaimCode = "";
+let activeClaimId = "";
 let activeAccountId = "";
 let activeAccountName = "";
 let activeClaimExpiresAt = 0;
@@ -111,6 +112,7 @@ const updatePromptCountdown = () => {
   if (remaining <= 0) {
     stopPromptCountdown();
     activeClaimCode = "";
+    activeClaimId = "";
     activeClaimExpiresAt = 0;
     if (promptCountdown) promptCountdown.textContent = "0:00";
     if (promptStatus) promptStatus.textContent = "Claim code expired — generate a new one.";
@@ -194,6 +196,7 @@ on("#prompt-mint", "click", trying(async (event) => {
   try {
     const out = await send("claim-code", {});
     activeClaimCode = out.claimCode;
+    activeClaimId = out.claimId || "";
     activeAccountId = out.accountId;
     activeAccountName = out.accountName;
     updatePrompt();
@@ -275,12 +278,21 @@ if (liveBox) {
       nodes.push(p);
     }
 
-    for (const a of activeAgents.slice(0, 3)) {
-      if (activeClaimCode && !initialAgentIds.has(a.id)) {
-        stopPromptCountdown();
-        activeClaimCode = "";
-        activeClaimExpiresAt = 0;
-      }
+    const issuedMatch = activeClaimId ? (data.issuedClaims || []).find((c) => c.id === activeClaimId) : null;
+    if (activeClaimCode && issuedMatch?.status === "claimed") {
+      stopPromptCountdown();
+      activeClaimCode = "";
+      activeClaimId = "";
+      activeClaimExpiresAt = 0;
+      if (promptStatus) promptStatus.textContent = `Paired ${issuedMatch.agentName || "agent"}. Generate another code anytime to connect another agent.`;
+    }
+    if (activeAgents.length > 1) {
+      const head = document.createElement("p");
+      head.className = "agent-live-head";
+      head.textContent = `${activeAgents.length} active paired agents`;
+      nodes.push(head);
+    }
+    for (const a of activeAgents) {
       const p = document.createElement("p");
       const dot = document.createElement("span");
       dot.className = "live-dot working";

@@ -486,6 +486,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
     return Response.json({
       now: activity.now,
       pendingClaims: activity.pendingClaims.map((c) => ({ ...c, approveUrl: `/_fabric/account?claim=${c.id}` })),
+      issuedClaims: activity.issuedClaims,
       agents: activity.agents.map((a) => ({ ...a, working: Boolean((a.lastActionAt ?? a.lastUsed ?? a.at) && activity.now - (a.lastActionAt ?? a.lastUsed ?? a.at) < 120_000) })),
       recentForks: activity.recentForks.map((f) => ({ ...f, url: `/_fabric/try#change=${f.id}`, codeUrl: `/_fabric/changes/${f.id}`, gitUrl: `${url.origin}/_fabric/git/forks/${f.id}` })),
     }, { headers: baseHeaders });

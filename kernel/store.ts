@@ -39,6 +39,7 @@ export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; 
 export interface AccountActivity {
   now: number;
   pendingClaims: { id: string; name: string; scopes: string[]; at: number; until: number; status: string }[];
+  issuedClaims: { id: string; status: string; agentName: string; at: number; until: number }[];
   agents: { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction: string | null; lastActionAt: number | null }[];
   recentForks: { id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
 }
@@ -575,10 +576,10 @@ export class Kernel extends DurableObject<Env> {
       const now = Date.now(), until = now + 15 * 60_000, id = crypto.randomUUID();
       this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
       this.rows(
-        "INSERT INTO visitor_agent_claims (id, name, scopes, account, code_hash, status, at, until) VALUES (?, '', ?, ?, ?, 'human_issued', ?, ?)",
+        "INSERT INTO visitor_agent_claims (id, name, scopes, account, requested_account, code_hash, status, at, until) VALUES (?, '', ?, ?, NULL, ?, 'human_issued', ?, ?)",
         id, JSON.stringify(scopes), accountId, codeHash, now, until,
       );
-      return { expiresAt: until, scopes };
+      return { claimId: id, expiresAt: until, scopes };
     }, 201);
   }
   redeemHumanClaimCode(codeHash: string, agentName: string, tokenHash: string, sender: string): Promise<Outcome> {
@@ -593,6 +594,8 @@ export class Kernel extends DurableObject<Env> {
       if (!row || row.until < Date.now() || !row.account) throw new Refused(404, "That claim code is invalid or expired");
       const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
       if (!acct) throw new Refused(404, "That account no longer exists");
+      const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", acct.id);
+      if (n >= 20) throw new Refused(400, "An account can have up to 20 active agent tokens");
       const updated = this.rows(
         "UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL, name = ? WHERE id = ? AND status = 'human_issued' RETURNING id",
         cleanName, row.id,
@@ -638,6 +641,8 @@ export class Kernel extends DurableObject<Env> {
       if (row.code_hash !== codeHash) throw new Refused(403, "That confirmation code does not match");
       const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
       if (!acct) throw new Refused(404, "That account no longer exists");
+      const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", acct.id);
+      if (n >= 20) throw new Refused(400, "An account can have up to 20 active agent tokens");
       const agentId = crypto.randomUUID(), now = Date.now();
       this.rows("UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL WHERE id = ?", claimId);
       this.rows(
@@ -677,6 +682,10 @@ export class Kernel extends DurableObject<Env> {
       "SELECT id, name, scopes, at, until, status FROM visitor_agent_claims WHERE until > ? AND ((status = 'pending' AND requested_account = ?) OR (status = 'approved' AND account = ?)) ORDER BY at DESC LIMIT 10",
       now, accountId, accountId,
     ).map((c) => ({ ...c, scopes: JSON.parse(c.scopes) }));
+    const issuedClaims = this.rows<{ id: string; status: string; agentName: string; at: number; until: number }>(
+      "SELECT id, status, name AS agentName, at, until FROM visitor_agent_claims WHERE account = ? AND until > ? AND status IN ('human_issued', 'claimed') ORDER BY at DESC LIMIT 10",
+      accountId, now,
+    );
     const agents = this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null; last_action: string | null; last_action_at: number | null }>(
       "SELECT id, name, scopes, at, last_used, last_action, last_action_at FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY COALESCE(last_used, at) DESC LIMIT 20",
       accountId,
@@ -685,7 +694,7 @@ export class Kernel extends DurableObject<Env> {
       "SELECT public_id AS id, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
       accountId,
     );
-    return { now, pendingClaims, agents, recentForks };
+    return { now, pendingClaims, issuedClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
     return outcome(async () => {

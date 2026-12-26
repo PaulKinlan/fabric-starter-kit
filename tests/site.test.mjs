@@ -513,6 +513,39 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
   assert.equal((await accountPost("agent-revoke", { agentId: confirmed.agentId }, { cookie: account })).status, 200);
 });
 
+test("an account can pair and use multiple agents simultaneously and revoke them independently", async () => {
+  const mintA = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  const mintB = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  assert.match(mintA.claimId, UUID_RE);
+  assert.match(mintB.claimId, UUID_RE);
+  assert.notEqual(mintA.claimId, mintB.claimId);
+
+  const act0 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act0.issuedClaims.some((c) => c.id === mintA.claimId && c.status === "human_issued"));
+  assert.ok(act0.issuedClaims.some((c) => c.id === mintB.claimId && c.status === "human_issued"));
+
+  const alpha = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintA.claimCode, name: "agent-alpha" }), { "content-type": "application/json" })).json();
+  const act1 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act1.issuedClaims.some((c) => c.id === mintA.claimId && c.status === "claimed" && c.agentName === "agent-alpha"));
+  assert.ok(act1.issuedClaims.some((c) => c.id === mintB.claimId && c.status === "human_issued"));
+
+  const beta = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintB.claimCode, name: "agent-beta" }), { "content-type": "application/json" })).json();
+  const act2 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act2.agents.some((a) => a.id === alpha.agentId && a.name === "agent-alpha"));
+  assert.ok(act2.agents.some((a) => a.id === beta.agentId && a.name === "agent-beta"));
+
+  const forkA = await (await post("/_fabric/forks", JSON.stringify({ note: "Alpha fork", base: await live(), changes: heading("Anyone can plant", "Alpha plant") }), { authorization: `Bearer ${alpha.token}`, "content-type": "application/json" })).json();
+  const forkB = await (await post("/_fabric/forks", JSON.stringify({ note: "Beta fork", base: await live(), changes: heading("Anyone can plant", "Beta plant") }), { authorization: `Bearer ${beta.token}`, "content-type": "application/json" })).json();
+  assert.equal((await pull(forkA.id)).agentName, "agent-alpha");
+  assert.equal((await pull(forkB.id)).agentName, "agent-beta");
+
+  // Revoking one agent leaves the other active.
+  assert.equal((await accountPost("agent-revoke", { agentId: alpha.agentId }, { cookie: account })).status, 200);
+  assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${alpha.token}` })).status, 401);
+  assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${beta.token}` })).status, 200);
+  assert.equal((await accountPost("agent-revoke", { agentId: beta.agentId }, { cookie: account })).status, 200);
+});
+
 test("deterministic checkSite passes against the live starter site", async () => {
   const report = await checkSite(site, { allFiles: true });
   assert.equal(report.ok, true, JSON.stringify(report.checks.filter((c) => c.level === "FAIL"), null, 2));
