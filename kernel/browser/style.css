@@ -25,3 +25,5 @@ details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; 
 .bench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; } #fork { width: 100%; height: 70dvh; min-height: 420px; border: 1px solid var(--line); border-radius: 8px; background: var(--box); }
 @media (width < 800px) { .bench { grid-template-columns: minmax(0, 1fr); } #fork { order: -1; height: 60dvh; } }
 .bench.alone { grid-template-columns: minmax(0, 1fr); } .alone #edit { display: none; } .alone #fork { height: 75dvh; }
+.columns { display: flex; flex-wrap: wrap; gap: 8px 48px; } .columns > * { flex: 1 1 280px; } main li { margin: 4px 0; }
+.check { display: flex; gap: 10px; align-items: center; } .check input { width: 24px; min-height: 24px; margin: 0; flex: none; }

@@ -12,7 +12,12 @@ export interface Env {
   SETUP_CODE?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  PASSKEY_HOME?: string;
+  ADDRESSES?: string;
 }
+
+export interface User { id: string; name: string }
+export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number }
 
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
 export interface Pull {
@@ -32,25 +37,55 @@ const schema = `
     kind TEXT NOT NULL DEFAULT 'pull');
   CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
+  CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);`;
 
 // What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
-const HARNESS = 1;
+const HARNESS = 2;
 const START = `import { DurableObject } from "cloudflare:workers";
 import app from "./index.js";
+const PEOPLE = "~people/";
 export class App extends DurableObject {
+  // What people keep for themselves is under a name that the shared store refuses, so share() can't publish it by accident.
+  open(key) { if (String(key).startsWith(PEOPLE)) throw new Error("That is someone's own data. Use mine"); return String(key); }
   store = {
-    get: async (key) => this.ctx.storage.kv.get(key),
-    put: async (key, value) => void this.ctx.storage.kv.put(key, value),
-    delete: async (key) => void this.ctx.storage.kv.delete(key),
-    list: async (prefix = "") => [...this.ctx.storage.kv.list({ prefix })],
+    get: async (key) => this.ctx.storage.kv.get(this.open(key)),
+    put: async (key, value) => void this.ctx.storage.kv.put(this.open(key), value),
+    delete: async (key) => void this.ctx.storage.kv.delete(this.open(key)),
+    list: async (prefix = "") => [...this.ctx.storage.kv.list({ prefix: this.open(prefix) })].filter(([key]) => !key.startsWith(PEOPLE)),
   };
-  fetch(request) { return app.fetch(request, { store: this.store }); }
+  mine({ id }) {
+    const at = PEOPLE + id + "/", kv = this.ctx.storage.kv, list = (prefix = "") => [...kv.list({ prefix: at + prefix })].map(([key, value]) => [key.slice(at.length), value]);
+    return {
+      get: async (key) => kv.get(at + key),
+      put: async (key, value) => {
+        if (String(key).length > 200 || (JSON.stringify(value) ?? "").length > 100_000) throw new Error("One entry can hold up to 100 KB");
+        if (kv.get(at + key) === undefined && list().length >= 1000) throw new Error("One person can keep up to 1000 entries");
+        kv.put(at + key, value);
+      },
+      delete: async (key) => void kv.delete(at + key),
+      list: async (prefix) => list(prefix),
+    };
+  }
+  given(user) { return { store: this.store, user, mine: user && this.mine(user) }; }
+  fetch(request) {
+    const headers = new Headers(request.headers), sent = headers.get("fabric-user");
+    headers.delete("fabric-user");
+    return app.fetch(new Request(request, { headers }), this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null));
+  }
+  async take(user) { return JSON.stringify({ mine: Object.fromEntries(await this.mine(user).list()), shared: await app.about?.(this.given(user)) ?? null }); }
+  async bring(user, data) { const entries = Object.entries(JSON.parse(data)); for (const [key, value] of entries) await this.mine(user).put(key, value); return entries.length; }
+  async forget(user) {
+    await app.forget?.(this.given(user));
+    for (const [key] of this.ctx.storage.kv.list({ prefix: PEOPLE + user.id + "/" })) this.ctx.storage.kv.delete(key);
+  }
   async share() { return JSON.stringify(await app.share?.({ store: this.store }) ?? {}); }
   async seed(data) { await app.seed?.(JSON.parse(data), { store: this.store }); }
 }`;
-type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void> };
+type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
 const DAY = 86_400_000;
 const biggestFile = 500_000;
@@ -348,6 +383,61 @@ export class Kernel extends DurableObject<Env> {
       if (!body.trim()) throw new Refused(400, "Write something");
       if (!this.conversation(conversation).length) throw new Refused(404, "No such conversation");
       this.rows("INSERT INTO messages (conversation, by, body, at) VALUES (?, ?, ?, ?)", conversation, by, body.trim().slice(0, 10_000), Date.now());
+      return { ok: true };
+    });
+  }
+
+  // --- Accounts, for kernel/accounts.ts ---
+
+  // A session is kept by its ticket, which is a hash of the cookie. So a copy of this table can't be used as a cookie.
+  sessionUser(ticket: string): User | null {
+    return this.rows<{ id: string; name: string }>("SELECT accounts.id, name FROM sessions JOIN accounts ON accounts.id = account WHERE ticket = ? AND until > ?", ticket, Date.now())[0] ?? null;
+  }
+  startSession(ticket: string, account: string, until: number) {
+    this.rows("DELETE FROM sessions WHERE until < ?", Date.now());
+    this.rows("INSERT INTO sessions VALUES (?, ?, ?)", ticket, account, until);
+  }
+  endSession(ticket: string) { this.rows("DELETE FROM sessions WHERE ticket = ?", ticket); }
+  passkey(id: string): AccountPasskey | null { return this.rows<AccountPasskey>("SELECT id, account, public_key AS publicKey, counter FROM account_passkeys WHERE id = ?", id)[0] ?? null; }
+  passkeysOf(account: string): string[] { return this.rows<{ id: string }>("SELECT id FROM account_passkeys WHERE account = ?", account).map(({ id }) => id); }
+  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", counter, id); }
+  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number }, adding: boolean): Promise<Outcome> {
+    return outcome(async () => {
+      if (this.passkey(passkey.id)) throw new Refused(409, "That passkey is in use already");
+      const there = this.rows("SELECT 1 FROM accounts WHERE id = ?", user.id).length > 0;
+      if (adding !== there) throw new Refused(409, adding ? "That account is gone" : "That account exists already");
+      if (this.passkeysOf(user.id).length >= 10) throw new Refused(409, "An account can have up to 10 passkeys");
+      if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, Date.now());
+      this.rows("INSERT INTO account_passkeys VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+      return { ok: true };
+    });
+  }
+  renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }
+  accounts(): (User & { at: number })[] { return this.rows("SELECT id, name, at FROM accounts ORDER BY at DESC LIMIT 200"); }
+  accountCount(): number { return this.rows<{ n: number }>("SELECT count(*) AS n FROM accounts")[0].n; }
+
+  // Everything this site has about someone, in a form that another copy of the app can take.
+  async exportAccount(user: User): Promise<string> {
+    const [{ at }] = this.rows<{ at: number }>("SELECT at FROM accounts WHERE id = ?", user.id), data = JSON.parse(await (await this.liveFacet()).take(user));
+    return JSON.stringify({ format: "fabric-account-1", account: { ...user, since: new Date(at).toISOString(), passkeys: this.passkeysOf(user.id).length }, ...data }, null, 1);
+  }
+  importMine(user: User, text: string): Promise<Outcome> {
+    return outcome(async () => {
+      const mine = JSON.parse(text)?.mine;
+      if (!mine || typeof mine !== "object" || Array.isArray(mine)) throw new Refused(400, "That file isn't data from an account page");
+      return { kept: await (await this.liveFacet()).bring(user, JSON.stringify(mine)).catch((error: Error) => { throw new Refused(413, error.message); }) };
+    });
+  }
+  // The app forgets first. If it fails, the account stays, so that its owner can try again.
+  deleteAccount(id: string): Promise<Outcome> {
+    return outcome(async () => {
+      const [user] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", id);
+      if (!user) throw new Refused(404, "There is no such account");
+      try { await (await this.liveFacet()).forget(user); } catch (error) {
+        console.error("forget", error);
+        throw new Refused(500, "The app couldn't delete the data, so the account is still there. Ask the site's owner");
+      }
+      for (const [table, column] of [["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
       return { ok: true };
     });
   }

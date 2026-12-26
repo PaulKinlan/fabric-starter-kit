@@ -1,11 +1,12 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
+import { accountStep, relatedOrigins, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { readBody, Refused, senderOf } from "./core.ts";
 import { mcp } from "./mcp.ts";
-import { adminPage, changePage, changesPage, escape, forksPage, page, PROTOCOL, signInPage, tryPage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forksPage, page, PROTOCOL, signInPage, tryPage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { SOURCE } from "./source.ts";
-import type { Env, Kernel, Outcome } from "./store.ts";
+import type { Env, Kernel, Outcome, User } from "./store.ts";
 export { Kernel } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
@@ -23,6 +24,7 @@ export default {
       if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await fabric(request, env, url, store);
       // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
       if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
+      if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: open }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP and without an account.\n\n${await help(url, store)}`);
       return live;
@@ -37,36 +39,46 @@ export default {
 
 // --- The app and its forks ---
 
-// The app sees a request without who sent it: no cookies, no authorization and no address.
-function forApp(request: Request, path: string): Request {
+// The app sees a request without cookies, authorization or an address. `user` is who has an account here, if they are signed in.
+function forApp(request: Request, path: string, user: User | null = null): Request {
   const url = new URL(request.url), headers = new Headers();
   for (const name of ["accept", "accept-language", "content-type"]) if (request.headers.has(name)) headers.set(name, request.headers.get(name)!);
+  if (user) headers.set("fabric-user", encodeURIComponent(JSON.stringify(user)));
   return new Request(new URL(path + url.search, url.origin), { method: request.method === "HEAD" ? "GET" : request.method, headers, body: request.body, redirect: "manual" });
 }
 
 // `base` is where this copy of the app starts, for the addresses in its pages.
-function fromApp(response: Response, base: string, csp: string | null, banner = ""): Response {
+function fromApp(response: Response, base: string, csp: string | null, banner = "", ticket = ""): Response {
   const headers = new Headers(response.headers);
   for (const name of [...headers.keys()]) if (/^(set-cookie|clear-site-data|service-worker-allowed|strict-transport-security|content-security-policy|access-control-.*|link|refresh)$/.test(name)) headers.delete(name);
   if (csp) headers.set("content-security-policy", csp);
   headers.set("x-content-type-options", "nosniff");
   headers.set("access-control-allow-origin", "*"); // A sandboxed page has an origin of its own, so its fetch() calls need this.
   headers.set("link", '</_fabric>; rel="fabric"');
+  if (ticket) headers.set("cache-control", "private, no-store"); // The page is for one person.
   const made = new Response(response.body, { status: response.status, headers });
   if (!/html/.test(headers.get("content-type") ?? "")) return made;
   return new HTMLRewriter()
-    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">`, { html: true }); } })
+    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">${ticket && withTicket(ticket)}`, { html: true }); } })
+    // Only in forms that this site answers. One that goes elsewhere would give the ticket away.
+    .on("form", { element(form) { if (ticket && /^post$/i.test(form.getAttribute("method") ?? "") && !/^\s*([a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(form.getAttribute("action") ?? "")) form.prepend(`<input type="hidden" name="${TICKET}" value="${ticket}">`, { html: true }); } })
     .on("body", { element(body) { if (banner) body.prepend(banner, { html: true }); } })
     .transform(made);
 }
 
+// Lets the page's own fetch() calls say who sends them, to this site only.
+const withTicket = (ticket: string) => `<script>{ const send = fetch; window.fetch = (to, options) => { const request = new Request(to, options); if (new URL(request.url).host === location.host) request.headers.set("${TICKET}", "${ticket}"); return send(request); }; }</script>`;
+
 const SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox";
-const preflight = () => new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE", "access-control-allow-headers": "content-type", "access-control-max-age": "600" } });
+const preflight = () => new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE", "access-control-allow-headers": `content-type, ${TICKET}`, "access-control-max-age": "600" } });
 
 async function runApp(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
   if (request.method === "OPTIONS") return preflight();
+  // The cookie is enough to look, since another site can't see the answer. To change something, the ticket has to be there too.
+  const looking = /^(GET|HEAD)$/.test(request.method), taken = await takeTicket(request), known = looking ? await userOf(request, store) : null;
+  const user = taken.ticket ? await store.sessionUser(taken.ticket) : (known?.user ?? null);
   try {
-    return fromApp(await store.runLive(forApp(request, url.pathname)), "/", env.APP_SANDBOX === "off" ? null : SANDBOX);
+    return fromApp(await store.runLive(forApp(taken.request, url.pathname, user)), "/", env.APP_SANDBOX === "off" ? null : SANDBOX, "", taken.ticket && user ? taken.ticket : (known?.ticket ?? ""));
   } catch (error) {
     console.error("The app stopped", error);
     return page("Down", `<h1>This app isn't working</h1><p>If it's yours, <a href="/_fabric/admin">undo the last version</a>.</p>`, { status: 500 });
@@ -118,6 +130,8 @@ Fork it to a server of your own: git clone ${url.origin} my-fork, then follow AG
 
 Ask, or report a problem: POST plain text to ${at}/inbox. \`Location\` in the answer is your conversation: GET it to read the reply, POST to it to go on. Send security problems there, and not as a pull request.
 
+People can make an account with a passkey at ${at}/account. Only a person can do that, in a browser.
+
 If you work for the owner, the tools are at ${at}/admin/mcp.
 `;
 }
@@ -128,6 +142,8 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   const fork = /^\/_fabric\/forks\/(\d+)(\/.*)?$/.exec(url.pathname);
   if (fork) return runFork(request, url, store, Number(fork[1]), fork[2] ?? "");
   if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
+
+  if (area === "account") return account(request, env, url, store, first ?? "");
 
   // Other sites may read all of this, and send to it. Nobody is signed in here.
   if (method === "OPTIONS") return preflight();
@@ -238,6 +254,20 @@ async function git(path: string, store: Store): Promise<Response> {
   return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
 }
 
+// --- /_fabric/account ---
+
+async function account(request: Request, env: Env, url: URL, store: Store, step: string): Promise<Response> {
+  if (request.method === "POST") {
+    // The app's pages are sandboxed and send "null", so neither they nor other sites can do anything here.
+    if (request.headers.get("origin") !== url.origin) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
+    return accountStep(step, request, env, store);
+  }
+  if (request.method !== "GET") return missing();
+  const known = await userOf(request, store);
+  if (step === "data") return known ? new Response(await store.exportAccount(known.user), { headers: { "content-type": "application/json", "content-disposition": `attachment; filename="${url.hostname}-my-data.json"`, "cache-control": "no-store", "x-content-type-options": "nosniff" } }) : Response.json({ error: "Sign in at /_fabric/account" }, { status: 401 });
+  return step ? missing() : accountPage(url.host, known && { ...known.user, passkeys: (await store.passkeysOf(known.user.id)).length });
+}
+
 // --- /_fabric/admin ---
 
 async function admin(request: Request, env: Env, url: URL, store: Store, action: string): Promise<Response> {
@@ -254,7 +284,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
   if (!post) {
     if (action) return missing();
     const [pulls, forks] = await Promise.all((await Promise.all([store.pulls(), store.pulls("fork")])).map((some) => Promise.all(some.slice(0, 30).map(async ({ id }) => (await store.pull(id))!))));
-    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store) });
+    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), accounts: await store.accounts(), people: await store.accountCount() });
   }
   if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
   const text = await readBody(request, 1_000_000);
@@ -273,6 +303,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
       const key = await addAgent(store, field("name"));
       return page("A new key", `<h1>A key for ${escape(field("name"))}</h1><p>Copy it now. It isn't shown again.</p><pre>${escape(key)}</pre><p>The agent sends it as <code>Authorization: Bearer</code> to <code>${escape(url.origin)}/_fabric/admin/mcp</code>.</p><p><a href="/_fabric/admin">Back</a></p>`);
     }
+    case "account-remove": return after(await store.deleteAccount(field("id")), "That account and its data are gone");
     case "agent-remove": await removeAgent(store, field("id")); return back("That key no longer works");
     case "sign-out": return back("", { "set-cookie": await signOut(request, store) });
     default: return missing();

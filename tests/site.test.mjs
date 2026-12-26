@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 
 const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
 const folder = mkdtempSync(join(tmpdir(), "fabric-"));
-let server, cookie, agent;
+let server, cookie, agent, account;
 
 before(async () => {
   server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
@@ -125,7 +125,7 @@ test("the app's code reaches nothing", async () => {
   const response = await get(`/_fabric/forks/${id}/`, { cookie, authorization: "Bearer x" });
   assert.equal(response.headers.get("set-cookie"), null);
   assert.match(response.headers.get("content-security-policy"), /^sandbox/);
-  assert.deepEqual(await response.json(), { net: "none", given: ["store"], cookie: null, auth: null });
+  assert.deepEqual(await response.json(), { net: "none", given: ["store", "user", "mine"], cookie: null, auth: null });
 });
 
 test("an agent can make forks and answer, but not publish", async () => {
@@ -195,6 +195,76 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
   assert.ok((await (await get("/")).text()).includes(`Go to ${site} and follow`));
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
+});
+
+const accountPost = (step, body, headers = {}) => post(`/_fabric/account/${step}`, body, { origin: site, "content-type": "application/json", ...headers });
+const session = (response) => response.headers.get("set-cookie").split(";")[0];
+const form = async (cookie) => /name="fabric-ticket" value="([0-9a-f]{64})"/.exec(await (await get("/", { cookie })).text())?.[1];
+const plant = (cookie, ticket) => post("/plant", new URLSearchParams(ticket ? { "fabric-ticket": ticket } : {}), { cookie, origin: "null" });
+
+test("anyone can make an account, and the app hears who they are", async () => {
+  await owner("undo", { id: await live() }); // Back to the garden.
+  assert.equal((await post("/_fabric/account/new-options", { name: "Eve" }, { origin: "null" })).status, 403, "the app's pages can't do this");
+  assert.equal((await accountPost("new-options", { name: " \u202e " })).status, 400);
+  const { options, id } = await (await accountPost("new-options", { name: "Sam <b>" })).json(), made = await accountPost("new", { id, response: created(options.challenge) });
+  assert.equal(made.status, 200);
+  assert.match(made.headers.get("set-cookie"), /Path=\/; HttpOnly; SameSite=Lax/);
+  const again = await (await accountPost("options", {})).json(), entered = await accountPost("check", { id: again.id, response: signed(again.options.challenge) });
+  assert.equal(entered.status, 200);
+  const sam = session(entered), front = await get("/", { cookie: sam }), page = await front.text();
+  assert.match(page, /Your account, Sam &#60;b&#62;/);
+  assert.match(front.headers.get("cache-control"), /private, no-store/);
+  assert.ok(!page.includes(sam.split("=")[1]), "the page never holds the cookie");
+  assert.doesNotMatch(await (await get("/")).text(), /fabric-ticket/);
+
+  assert.equal((await plant(sam)).status, 303);
+  assert.doesNotMatch(await (await get("/")).text(), /Planted by/, "a form from another site has no ticket, so it is nobody's");
+  assert.equal((await plant("", "0".repeat(64))).status, 303);
+  assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
+  assert.equal((await plant("", await form(sam))).status, 303);
+  assert.match(await (await get("/")).text(), /Planted by Sam/);
+  assert.match(await (await get("/", { cookie: sam })).text(), /Your last plant was/);
+  assert.equal((await fetch(`${site}/plant`, { method: "POST", redirect: "manual", headers: { "fabric-ticket": await form(sam) } })).status, 303, "fetch() sends it as a header");
+  assert.equal((await (await get("/")).text()).match(/Planted by Sam/g).length, 2);
+  const upload = new FormData();
+  upload.set("fabric-ticket", await form(sam));
+  assert.equal((await fetch(`${site}/plant`, { method: "POST", redirect: "manual", body: upload })).status, 303);
+  assert.equal((await (await get("/")).text()).match(/Planted by Sam/g).length, 3);
+  assert.equal((await get("/_fabric/admin", { cookie: sam })).status, 401, "an account isn't the owner");
+  account = sam;
+});
+
+test("what someone keeps stays theirs, and comes with them", async () => {
+  const shared = await (await get("/_fabric/data/live")).text();
+  assert.ok(!shared.includes("Sam") && !shared.includes("~people"));
+  assert.equal((await get("/_fabric/account/data")).status, 401);
+  const text = await (await get("/_fabric/account/data", { cookie: account })).text(), file = JSON.parse(text);
+  assert.equal(file.account.name, "Sam <b>");
+  assert.equal(file.shared.plants.length, 3);
+  assert.ok(file.mine.last);
+  assert.equal((await accountPost("import", { mine: { last: "🌵", note: { a: 1 } } }, { cookie: account })).status, 200);
+  assert.match(await (await get("/", { cookie: account })).text(), /Your last plant was 🌵/);
+  assert.equal((await accountPost("import", { mine: [] }, { cookie: account })).status, 400);
+
+  const spy = `export default { async fetch(request, { store, user }) { return Response.json({ user, all: (await store.list()).map(([key]) => key), direct: await store.get("~people/x").then(() => "read", () => "refused") }); } }`;
+  const sent = await offer([{ path: "app/index.js", new: spy }], "Look at people", await live());
+  await owner("pull", { id: sent.id, action: "run", revision: (await pull(sent.id)).revision });
+  assert.deepEqual(await (await get(`/_fabric/forks/${sent.id}/`, { cookie: account })).json(), { user: null, all: [], direct: "refused" }, "a fork doesn't hear who it is");
+  await owner("pull", { id: sent.id, action: "merge", revision: (await pull(sent.id)).revision });
+  const { user, all, direct } = await (await get("/", { cookie: account })).json();
+  assert.equal(user.name, "Sam <b>");
+  assert.ok(all.length && all.every((key) => key.startsWith("plant:")) && direct === "refused");
+  await owner("undo", { id: await live() });
+});
+
+test("deleting an account takes its data and its sign-in", async () => {
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
+  assert.equal((await accountPost("delete", {})).status, 401);
+  assert.equal((await accountPost("delete", {}, { cookie: account })).status, 200);
+  assert.equal((await get("/_fabric/account/data", { cookie: account })).status, 401);
+  assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
+  const again = await (await accountPost("options", {})).json();
+  assert.equal((await accountPost("check", { id: again.id, response: signed(again.options.challenge) })).status, 403);
 });
 
 test("a key that was taken back and a session that ended don't work", async () => {

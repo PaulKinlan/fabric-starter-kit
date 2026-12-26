@@ -1,5 +1,12 @@
 // Passkeys on the owner page.
 const problem = document.querySelector("#problem");
+// From the link that `npm run claim` makes.
+const given = new URLSearchParams(location.hash.slice(1)).get("code"), field = document.querySelector("#set-up [name=code]");
+if (given && field) {
+  field.value = given;
+  field.closest("label").hidden = true;
+  history.replaceState(null, "", location.pathname);
+}
 const step = async (name, body) => {
   const response = await fetch(`/_fabric/admin/sign-in/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const answer = await response.json();
