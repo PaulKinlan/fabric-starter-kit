@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyChanges, diffText, gitObject, isPath, mergeText, readChanges } from "../kernel/core.ts";
+import { applyChanges, buildPackfile, diffText, gitObject, inflateLooseGitObject, isPath, mergeText, parsePktLines, pktLine, readChanges } from "../kernel/core.ts";
 
 test("paths stay inside the source", () => {
   for (const good of ["app/index.js", "README.md", ".gitignore"]) assert.ok(isPath(good), good);
@@ -29,4 +29,19 @@ test("a reviewer sees characters that hide", () => assert.match(diffText("a", "a
 
 test("Git agrees with the name of an object", async () => {
   assert.equal((await gitObject("blob", new TextEncoder().encode("hello\n"))).id, "ce013625030ba8dba906f756967f9e9ca394464a");
+});
+
+test("Git Smart HTTP pkt-line and v2 packfile helpers round-trip cleanly", async () => {
+  const framed = pktLine("want ce013625030ba8dba906f756967f9e9ca394464a side-band-64k\n");
+  assert.deepEqual(parsePktLines(framed), ["want ce013625030ba8dba906f756967f9e9ca394464a side-band-64k"]);
+  const loose = await gitObject("blob", new TextEncoder().encode("hello\n"));
+  const inflated = await inflateLooseGitObject(loose.bytes);
+  assert.equal(inflated.type, "blob");
+  assert.equal(new TextDecoder().decode(inflated.body), "hello\n");
+  const pack = await buildPackfile([inflated]);
+  assert.equal(new TextDecoder().decode(pack.subarray(0, 4)), "PACK");
+  const view = new DataView(pack.buffer, pack.byteOffset, pack.byteLength);
+  assert.equal(view.getUint32(4, false), 2);
+  assert.equal(view.getUint32(8, false), 1);
+  assert.ok(pack.length > 32);
 });

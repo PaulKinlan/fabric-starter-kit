@@ -1,7 +1,7 @@
 // The one Durable Object. It keeps every version of the source, the pull requests, the inbox and the owner's sign-in, and it runs the
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
-import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, isUuid, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 
@@ -273,13 +273,62 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Git, read only ---
 
-  gitRefs(): string {
+  gitRefList(): { headId: string; refs: { id: string; name: string }[] } {
     const versions = this.versions();
-    return [`${versions[0].commit_id}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
+    const headId = versions[0].commit_id;
+    const refs = [{ id: headId, name: "refs/heads/main" }, ...versions.map(({ id, commit_id }) => ({ id: commit_id, name: `refs/tags/v${id}` }))]
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    return { headId, refs };
+  }
+  gitRefs(): string {
+    return this.gitRefList().refs.map(({ id, name }) => `${id}\t${name}`).join("\n") + "\n";
   }
   gitObject(id: string): ArrayBuffer | null {
     // This has the text of open pull requests too. Those are public already.
     return this.rows<{ bytes: ArrayBuffer }>("SELECT bytes FROM objects WHERE id = ?", id)[0]?.bytes ?? null;
+  }
+  async gitForkRefList(id: string): Promise<{ headId: string; refs: { id: string; name: string }[] } | null> {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    const commitId = await this.ensurePullCommit(row);
+    if (!commitId) return null;
+    const versions = this.rows<{ id: number; commit_id: string }>("SELECT id, commit_id FROM versions WHERE id <= ? ORDER BY id DESC LIMIT 200", row.base);
+    const refs = [{ id: commitId, name: "refs/heads/main" }, ...versions.map(({ id, commit_id }) => ({ id: commit_id, name: `refs/tags/v${id}` }))]
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    return { headId: commitId, refs };
+  }
+  async gitPack(wants: string[], haves: string[]): Promise<{ common: string | null; pack: Uint8Array }> {
+    const shaRe = /^[0-9a-f]{40}$/;
+    const cleanWants = [...new Set(wants.filter((s) => shaRe.test(s)))].slice(0, 256);
+    const cleanHaves = [...new Set(haves.filter((s) => shaRe.test(s)))].slice(0, 256);
+    const loadObject = async (id: string) => {
+      const raw = this.gitObject(id);
+      if (!raw) return null;
+      return inflateLooseGitObject(new Uint8Array(raw));
+    };
+    const walk = async (starts: string[], skip: Set<string> | null) => {
+      const seen = new Set<string>();
+      const out: { type: "commit" | "tree" | "blob"; body: Uint8Array }[] = [];
+      const queue = [...starts];
+      while (queue.length && seen.size < 5000) {
+        const id = queue.pop()!;
+        if (seen.has(id) || skip?.has(id)) continue;
+        const obj = await loadObject(id);
+        if (!obj) continue;
+        seen.add(id);
+        out.push(obj);
+        if (obj.type === "commit") queue.push(...parseCommitRefs(obj.body));
+        else if (obj.type === "tree") queue.push(...parseTreeRefs(obj.body));
+      }
+      return { seen, out };
+    };
+    let common: string | null = null;
+    for (const h of cleanHaves) {
+      if (this.gitObject(h)) { common = h; break; }
+    }
+    const exclude = cleanHaves.length ? (await walk(cleanHaves, null)).seen : null;
+    const { out } = await walk(cleanWants, exclude);
+    return { common, pack: await buildPackfile(out) };
   }
   private async ensurePullCommit(row: PullRow): Promise<string | null> {
     if (!row.files) return null;

@@ -1,9 +1,9 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
 import { accountStep, humanClaimCode, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
-import { isUuid, readBody, Refused, senderOf, sha256 } from "./core.ts";
+import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -25,6 +25,7 @@ export default {
       if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await watched(await fabric(request, env, url, store), request, env, url, store);
       // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
       if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
+      if (url.pathname === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
       if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: open }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
@@ -255,30 +256,10 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   if (area === "fork" && get) {
     const fromId = url.searchParams.get("from");
     const fromFork = fromId && isUuid(fromId) ? await store.pull(fromId) : null;
-    const fromSection = fromFork && fromFork.app
-      ? `<h2>Fork #${escape(fromFork.id.slice(0, 8))}: ${escape(fromFork.note.trim().split("\n")[0].slice(0, 80) || "Untitled")}</h2>
-<p class="actions"><a class="button main" href="/_fabric/run/${escape(fromFork.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${escape(fromFork.id)}">Edit in browser</a> <a class="button quiet" href="/_fabric/forks/${escape(fromFork.id)}/_fabric">Its /_fabric</a></p>
-<h3>Clone this fork directly to Cloudflare</h3><pre>git clone ${escape(url.origin)}/_fabric/git/forks/${escape(fromFork.id)} my-app
-cd my-app
-npm install
-npx wrangler deploy --name my-app
-npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre>
-<h3>Or deploy with Workers Builds (<code>FORK_URL</code>)</h3><p>Connect <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> and set the build environment variable below so it builds with this fork's exact <code>app/</code> files:</p><pre>FORK_URL=${escape(url.origin)}/_fabric/pull-requests/${escape(fromFork.id)}</pre>`
-      : "";
-    return page("Fork this app", `<h1>Fork this app</h1>
-${fromSection}
-<h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
-<h2>On this server</h2><p>Offer your change as a pull request. If the owner agrees, it runs at an address of its own on this site.</p>
-<h2>With a coding agent</h2><p>Give it this, and say what you want:</p><pre>Read ${escape(url.origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>
-<h2>On your own Cloudflare account (with live history)</h2><pre>git clone ${escape(url.origin)} my-app
-cd my-app
-npm install
-npx wrangler deploy --name my-app
-npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
-<h2>One-click template deploy (GitHub starter)</h2><p><a class="button" href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> — creates a fresh copy from the template repository without live edits.</p>`);
+    return forkPage(url.origin, fromFork && fromFork.app ? fromFork : null);
   }
 
-  if (area === "git" && get) return git(path.slice("/git".length), url, store);
+  if (area === "git" && (get || method === "POST")) return git(request, path.slice("/git".length), url, store);
 
   if (area === "forks" && !first && get) {
     const forks = await store.pulls("fork");
@@ -413,24 +394,76 @@ function asOffer(text: string): { note: string; base?: number; changes?: unknown
   return { note: text };
 }
 
-// Git's "dumb" protocol: the client reads files in the layout of a .git folder. Enough to clone and fetch, and there is no push.
-async function git(path: string, url: URL, store: Store): Promise<Response> {
+// Git Smart HTTP (read-only upload-pack) + Dumb HTTP fallback. No push.
+async function gitUploadPack(request: Request, store: Store): Promise<Response> {
+  const raw = new Uint8Array(await request.arrayBuffer());
+  if (raw.length > 262_144) throw new Refused(413, "Request too large");
+  const bytes = (request.headers.get("content-encoding") ?? "").toLowerCase() === "gzip"
+    ? new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : raw;
+  const lines = parsePktLines(bytes);
+  const wants: string[] = [];
+  const haves: string[] = [];
+  let useSideband64k = false, useSideband = false;
+  for (const line of lines) {
+    if (line.startsWith("want ")) {
+      const [_, sha, ...caps] = line.split(" ");
+      if (/^[0-9a-f]{40}$/.test(sha ?? "")) wants.push(sha);
+      for (const cap of caps) {
+        if (cap === "side-band-64k") useSideband64k = true;
+        else if (cap === "side-band") useSideband = true;
+      }
+    } else if (line.startsWith("have ")) {
+      const sha = line.slice(5, 45);
+      if (/^[0-9a-f]{40}$/.test(sha)) haves.push(sha);
+    }
+  }
+  if (!wants.length) return plain("Missing want\n", 400);
+  const { common, pack } = await store.gitPack(wants, haves);
+  const prefix = pktLine(common ? `ACK ${common}\n` : "NAK\n");
+  const bodyPack = useSideband64k ? frameSideband(pack, 65515) : useSideband ? frameSideband(pack, 995) : pack;
+  const out = new Uint8Array(prefix.length + bodyPack.length);
+  out.set(prefix, 0);
+  out.set(bodyPack, prefix.length);
+  return new Response(out, { headers: { ...open, "content-type": "application/x-git-upload-pack-result", "cache-control": "no-cache" } });
+}
+
+async function git(request: Request, path: string, url: URL, store: Store): Promise<Response> {
+  const smart = url.searchParams.get("service") === "git-upload-pack";
   const fork = /^\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.git)?(\/.*)?$/i.exec(path);
   if (fork) {
     const [, forkId, sub = ""] = fork;
+    if (sub === "/git-upload-pack" && request.method === "POST") {
+      if (!(await store.gitForkRefList(forkId))) return plain("Not found\n", 404);
+      return gitUploadPack(request, store);
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") return plain("Method not allowed\n", 405);
     if (sub === "") {
-      return (await store.gitForkRefs(forkId)) ? plain(`Clone this fork with:\n\ngit clone ${url.origin}/_fabric/git/forks/${forkId}\n`) : plain("Not found\n", 404);
+      return (await store.gitForkRefs(forkId)) ? plain(`Clone this fork with:\n\ngit clone ${url.origin}/_fabric/git/forks/${forkId}.git\n`) : plain("Not found\n", 404);
     }
     if (sub === "/HEAD") return (await store.gitForkRefs(forkId)) ? plain("ref: refs/heads/main\n") : plain("Not found\n", 404);
     if (sub === "/info/refs") {
+      if (smart) {
+        const list = await store.gitForkRefList(forkId);
+        if (!list) return plain("Not found\n", 404);
+        return new Response(smartRefsAdvertisement(list.refs, list.headId), { headers: { ...open, "content-type": "application/x-git-upload-pack-advertisement", "cache-control": "no-cache" } });
+      }
       const refs = await store.gitForkRefs(forkId);
       return refs ? plain(refs, 200, { "cache-control": "no-cache" }) : plain("Not found\n", 404);
     }
     const obj = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(sub), bytes = obj && (await store.gitObject(obj[1] + obj[2]));
     return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
   }
+  if (path === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
+  if (request.method !== "GET" && request.method !== "HEAD") return plain("Method not allowed\n", 405);
   if (path === "/HEAD") return plain("ref: refs/heads/main\n");
-  if (path === "/info/refs") return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
+  if (path === "/info/refs") {
+    if (smart) {
+      const list = await store.gitRefList();
+      return new Response(smartRefsAdvertisement(list.refs, list.headId), { headers: { ...open, "content-type": "application/x-git-upload-pack-advertisement", "cache-control": "no-cache" } });
+    }
+    return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
+  }
   const object = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(path), bytes = object && (await store.gitObject(object[1] + object[2]));
   return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
 }

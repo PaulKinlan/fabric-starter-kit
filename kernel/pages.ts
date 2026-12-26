@@ -9,13 +9,13 @@ const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).re
 
 const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/fork", "Fork / Clone", "Fork this app"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
 
-export function page(title: string, body: string, options: { status?: number; script?: string; headers?: HeadersInit } = {}): Response {
+export function page(title: string, body: string, options: { status?: number; script?: string; connect?: string; headers?: HeadersInit } = {}): Response {
   const headers = new Headers(options.headers);
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
-  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("content-security-policy", `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${options.connect ? ` ${options.connect}` : ""}; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   return new Response(`<!doctype html>
 <html lang="en">
 <head>
@@ -265,6 +265,35 @@ export const voicePage = (host: string) => {
 </main>
 </body>
 </html>`, { headers });
+};
+
+export const forkPage = (origin: string, fromFork: Pull | null) => {
+  const gitUrl = fromFork ? `${origin}/_fabric/git/forks/${fromFork.id}.git` : origin;
+  const headerBlock = fromFork
+    ? `<h1>Deploy fork #${escape(shortId(fromFork.id))}</h1>
+<p>${title(fromFork.note)}</p>
+<p class="actions"><a class="button main" href="/_fabric/run/${escape(fromFork.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${escape(fromFork.id)}">Edit in browser</a> <a class="button quiet" href="/_fabric/forks/${escape(fromFork.id)}/_fabric">Its /_fabric</a></p>`
+    : `<h1>Fork or deploy this app</h1>
+<p>Every copy comes with the full Fabric kernel, so your deployed app stays editable, forkable, and agent-ready with its own <code>/_fabric</code>, inbox, PRs, accounts, and Git history.</p>`;
+  return page("Fork this app", `${headerBlock}
+${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (2 steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account.</p>
+<div class="copy"><label for="gh-git-url">1. Import this Git URL into a new public GitHub repo</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
+<p id="gh-copy-status" role="status"></p>
+<form id="gh-watch-form"><label for="gh-repo">2. Enter your new GitHub repo (<code>owner/repo</code> or URL)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
+<label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Deploy to Cloudflare when import completes</label>
+<p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer">Deploy to Cloudflare</a></p></form>
+<p id="gh-status" role="status"></p>`)}
+<div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
+<h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
+cd my-app
+gh repo create my-app --public --source=. --push</pre>
+<h2>Direct Wrangler deploy</h2><pre>git clone ${escape(gitUrl)} my-app
+cd my-app
+npm install
+npx wrangler deploy --name my-app
+npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
+<h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
+<h2>With a coding agent</h2><pre>Read ${escape(origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>`, { script: "fork-deploy.js", connect: "https://api.github.com" });
 };
 
 export const runPage = (pull: Pull, origin: string) => {
