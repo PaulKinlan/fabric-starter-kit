@@ -26,12 +26,15 @@ const visiting = (name) => {
   document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const live = await fetch("/_fabric/try/start").then(json);
-let files = { ...live.files }, visited = 0; // The published fork that runs here, as long as nobody edits it.
+let files = { ...live.files }, visited = ""; // The published fork that runs here, as long as nobody edits it.
 const hash = new URLSearchParams(location.hash.slice(1));
 try {
   if (hash.has("change")) {
-    const change = await fetch(`/_fabric/pull-requests/${Number(hash.get("change"))}`, { headers: { accept: "application/json" } }).then(json);
+    const changeId = hash.get("change") ?? "";
+    if (!UUID_RE.test(changeId)) throw new Error("That change link is invalid");
+    const change = await fetch(`/_fabric/pull-requests/${encodeURIComponent(changeId)}`, { headers: { accept: "application/json" } }).then(json);
     if (!change.app) throw new Error("That one is only words, so there is nothing to run");
     files = change.app;
     visited = change.id;
@@ -50,7 +53,7 @@ path.append(...Object.keys(files).sort().map((name) => new Option(name)));
 path.value = "app/index.js";
 show();
 path.addEventListener("change", show);
-text.addEventListener("input", () => { files[path.value] = text.value; visited = 0; tell.hidden = true; });
+text.addEventListener("input", () => { files[path.value] = text.value; visited = ""; tell.hidden = true; });
 if (location.search === "?owner") document.querySelector("#publish").hidden = false;
 
 form.addEventListener("submit", async (event) => {
@@ -67,7 +70,16 @@ form.addEventListener("submit", async (event) => {
     }
     if (what === "offer") {
       if (!note.value.trim()) return note.focus(), say("Say what you changed first.");
-      const { url, statusUrl } = await post("/_fabric/pull-requests", { note: note.value, base: live.version, changes: changes() });
+      const response = await fetch("/_fabric/pull-requests", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
+      const body = await response.json();
+      if (response.status === 401) {
+        return document.querySelector("#say").replaceChildren(
+          body.error + " ",
+          Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
+        );
+      }
+      if (!response.ok) throw new Error(body.error);
+      const { url, statusUrl } = body;
       return document.querySelector("#say").replaceChildren("Sent. ", Object.assign(document.createElement("a"), { href: url, textContent: "See it" }), `. To change it later or follow it, keep this private address: ${statusUrl}`);
     }
     const { version } = await post("/_fabric/admin/publish", { note: note.value, base: live.version, changes: changes() });

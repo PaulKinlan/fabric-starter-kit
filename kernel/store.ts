@@ -1,7 +1,7 @@
 // The one Durable Object. It keeps every version of the source, the pull requests, the inbox and the owner's sign-in, and it runs the
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
-import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, isUuid, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 
@@ -10,6 +10,7 @@ export interface Env {
   LOADER: WorkerLoader;
   APP_SANDBOX?: string;
   AGENTS_MAY_PUBLISH?: string;
+  REQUIRE_ACCOUNT_TO_PUBLISH?: string;
   SETUP_CODE?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
@@ -21,27 +22,39 @@ export interface Env {
 export interface User { id: string; name: string }
 export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number }
 
+export interface Actor { accountId: string; accountName: string; agentName?: string | null }
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
 export interface Pull {
-  id: number; kind: "pull" | "fork"; base: number; note: string; status: "open" | "merged" | "accepted" | "closed"; answer: string | null; version: number | null;
+  id: string; kind: "pull" | "fork"; base: number; note: string; status: "open" | "merged" | "accepted" | "closed"; answer: string | null; version: number | null;
   by: string; at: number; words: boolean; revision: string | null; running: boolean; deployOnly: string[];
+  accountId: string | null; agentName: string | null; verified: boolean;
 }
-type PullRow = Omit<Pull, "words" | "running" | "deployOnly"> & { files: string | null; allowed: string | null; seeded: number; token: string };
-export interface Message { by: string; body: string; at: number }
+type PullRow = Omit<Pull, "id" | "words" | "running" | "deployOnly" | "accountId" | "agentName" | "verified"> & {
+  id: number; public_id: string; files: string | null; allowed: string | null; seeded: number; token: string;
+  account_id: string | null; agent_name: string | null; verified: number;
+};
+export interface Message { by: string; body: string; at: number; account_id?: string | null; agent_name?: string | null; verified?: number }
+export interface VisitorAgentClaim { id: string; name: string; scopes: string[]; account: string | null; status: string; at: number; until: number }
+export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null }
+export interface ResolvedVisitorAgent { agentId: string; agentName: string; scopes: string[]; accountId: string; accountName: string }
 export interface Outcome { status: number; body: string }
 
 const schema = `
   CREATE TABLE IF NOT EXISTS files (hash TEXT PRIMARY KEY, body TEXT NOT NULL, git TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
   CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY, files TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, commit_id TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS pulls (id INTEGER PRIMARY KEY AUTOINCREMENT, base INTEGER NOT NULL, files TEXT, revision TEXT, note TEXT NOT NULL, by TEXT NOT NULL,
+  CREATE TABLE IF NOT EXISTS pulls (id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT, base INTEGER NOT NULL, files TEXT, revision TEXT, note TEXT NOT NULL, by TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'pull');
-  CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
+    kind TEXT NOT NULL DEFAULT 'pull', account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
+    account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, revoked INTEGER);
+  CREATE INDEX IF NOT EXISTS visitor_agents_by_account ON visitor_agents (account, revoked);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);
   CREATE TABLE IF NOT EXISTS problems (key TEXT PRIMARY KEY, place TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL, page TEXT NOT NULL, browser TEXT NOT NULL,
@@ -118,8 +131,24 @@ export class Kernel extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(schema);
-      // For a database from before there were forks that nobody means to merge.
-      if (!this.rows("SELECT 1 FROM pragma_table_info('pulls') WHERE name = 'kind'").length) this.rows("ALTER TABLE pulls ADD COLUMN kind TEXT NOT NULL DEFAULT 'pull'");
+      // Safe idempotent migrations for databases created before GUIDs and visitor-linked agents.
+      const ensureCol = (table: string, name: string, def: string) => {
+        if (!this.rows(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, name).length) {
+          this.rows(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+        }
+      };
+      ensureCol("pulls", "kind", "TEXT NOT NULL DEFAULT 'pull'");
+      ensureCol("pulls", "public_id", "TEXT");
+      ensureCol("pulls", "account_id", "TEXT");
+      ensureCol("pulls", "agent_name", "TEXT");
+      ensureCol("pulls", "verified", "INTEGER NOT NULL DEFAULT 0");
+      ensureCol("messages", "account_id", "TEXT");
+      ensureCol("messages", "agent_name", "TEXT");
+      ensureCol("messages", "verified", "INTEGER NOT NULL DEFAULT 0");
+      for (const row of this.rows<{ id: number }>("SELECT id FROM pulls WHERE public_id IS NULL OR public_id = ''")) {
+        this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
+      }
+      this.rows("CREATE UNIQUE INDEX IF NOT EXISTS pulls_by_public_id ON pulls (public_id)");
       await this.takeDeploy();
     });
   }
@@ -239,19 +268,29 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Pull requests, which are also the forks that this server can run ---
 
-  private pullRow(id: number): PullRow {
-    const [row] = this.rows<PullRow>("SELECT * FROM pulls WHERE id = ?", id);
+  private pullRow(id: string): PullRow {
+    if (!isUuid(id)) throw new Refused(404, "There is no such pull request");
+    const [row] = this.rows<PullRow>("SELECT * FROM pulls WHERE public_id = ?", id);
     if (!row) throw new Refused(404, `There is no pull request ${id}`);
     return row;
   }
-  private shown({ files, allowed, seeded, token, ...row }: PullRow): Pull {
+  private shown({ id: _rowId, public_id, files, allowed, seeded, token, account_id, agent_name, verified, ...row }: PullRow): Pull {
     const theirs = files && (JSON.parse(files) as Files);
-    return { ...row, words: !files, running: row.status === "open" && Boolean(allowed) && allowed === row.revision, deployOnly: theirs ? differing(this.filesOf(row.base), theirs).filter((path) => !inApp(path)) : [] };
+    return {
+      ...row,
+      id: public_id,
+      words: !files,
+      running: row.status === "open" && Boolean(allowed) && allowed === row.revision,
+      deployOnly: theirs ? differing(this.filesOf(row.base), theirs).filter((path) => !inApp(path)) : [],
+      accountId: account_id ?? null,
+      agentName: agent_name ?? null,
+      verified: Boolean(verified),
+    };
   }
 
   pulls(kind: Pull["kind"] = "pull"): Pull[] { return this.rows<PullRow>("SELECT * FROM pulls WHERE kind = ? ORDER BY status = 'open' DESC, id DESC LIMIT 100", kind).map((row) => this.shown(row)); }
 
-  pull(id: number): (Pull & { diff: Record<string, string>; app: Record<string, string> | null }) | null {
+  pull(id: string): (Pull & { diff: Record<string, string>; app: Record<string, string> | null }) | null {
     let row: PullRow;
     try { row = this.pullRow(id); } catch { return null; }
     const before = this.filesOf(row.base), after = row.files ? (JSON.parse(row.files) as Files) : before, read = (side: Files, path: string) => (Object.hasOwn(side, path) ? this.text(side[path]) : null);
@@ -267,26 +306,35 @@ export class Kernel extends DurableObject<Env> {
   async liveApp() { const { id } = this.live(); return { version: id, files: this.appText(this.filesOf(id)), data: await this.share() }; }
 
   // `token` belongs to whoever sent it. With one, this replaces the change they sent before, and the new code waits for the owner again.
-  offer(input: { base?: number; changes?: unknown; note: string; kind?: Pull["kind"] }, by: string, sender: string, token?: string): Promise<Outcome> {
+  offer(input: { base?: number; changes?: unknown; note: string; kind?: Pull["kind"] }, by: string, sender: string, token?: string, actor?: Actor | null): Promise<Outcome> {
     return outcome(async () => {
       const mine = token ? this.rows<PullRow>("SELECT * FROM pulls WHERE token = ?", token)[0] : undefined;
       if (token && !mine) throw new Refused(404, "No such pull request");
       if (mine && mine.status !== "open") throw new Refused(409, `This pull request is ${mine.status}`);
-      this.limit("pull", sender, 20, 200);
+      this.limit("pull", sender, actor ? 60 : 20, 400);
       const note = input.note.trim().slice(0, 10_000), base = Number(input.base ?? this.live().id);
       if (input.kind === "fork" && !input.changes) throw new Refused(400, "A fork needs `changes`");
       if (!note && !input.changes) throw new Refused(400, "Say what should change");
       this.filesOf(base);
       const files = input.changes ? await this.withChanges(base, input.changes) : null, revision = files && (await revisionOf(files));
+      const authorLabel = actor ? (actor.agentName ? `${actor.accountName} (via ${actor.agentName})` : actor.accountName) : by;
+      const isVerified = actor ? 1 : 0;
+      const isOwner = !actor && by !== "someone";
       // The owner's own forks need nobody's permission. They run in the same sandbox as any other.
-      const allowed = by === "someone" ? null : revision;
+      const allowed = isOwner ? revision : null;
       if (mine) {
-        this.rows("UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ? WHERE id = ?", base, files && JSON.stringify(files), revision, note || mine.note, allowed, mine.id);
-        return { id: mine.id, token };
+        this.rows(
+          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END WHERE id = ?",
+          base, files && JSON.stringify(files), revision, note || mine.note, allowed, authorLabel, actor?.accountId ?? null, actor?.agentName ?? null, isVerified, mine.id,
+        );
+        return { id: mine.public_id, token };
       }
-      const secret = crypto.randomUUID();
-      const [{ id }] = this.rows<{ id: number }>("INSERT INTO pulls (base, files, revision, note, by, allowed, token, at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id", base, files && JSON.stringify(files), revision, note, by, allowed, secret, Date.now(), input.kind ?? "pull");
-      return { id, token: secret };
+      const publicId = crypto.randomUUID(), secret = crypto.randomUUID();
+      this.rows(
+        "INSERT INTO pulls (public_id, base, files, revision, note, by, allowed, token, at, kind, account_id, agent_name, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        publicId, base, files && JSON.stringify(files), revision, note, authorLabel, allowed, secret, Date.now(), input.kind ?? "pull", actor?.accountId ?? null, actor?.agentName ?? null, isVerified,
+      );
+      return { id: publicId, token: secret };
     }, 201);
   }
 
@@ -296,7 +344,7 @@ export class Kernel extends DurableObject<Env> {
   }
 
   // `revision` is the code the owner looked at. If its author sent something else meanwhile, nothing happens.
-  decide(id: number, action: string, input: { revision?: string | null; answer?: string }, by: string): Promise<Outcome> {
+  decide(id: string, action: string, input: { revision?: string | null; answer?: string }, by: string): Promise<Outcome> {
     return outcome(async () => {
       const row = this.pullRow(id), answer = input.answer?.trim().slice(0, 2000) || null;
       const same = () => { if ((input.revision ?? null) !== row.revision) throw new Refused(409, "The code changed since you looked at it. Look again"); };
@@ -305,20 +353,20 @@ export class Kernel extends DurableObject<Env> {
         same();
         if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to merge");
         const live = this.live().id, files = await this.merged(this.filesOf(row.base), this.filesOf(live), JSON.parse(row.files));
-        const version = await this.publishFiles(files, live, `Merged #${id}: ${line(row.note)}`, by);
-        this.rows("UPDATE pulls SET status = 'merged', version = ?, answer = ?, allowed = NULL WHERE id = ?", version, answer, id);
+        const version = await this.publishFiles(files, live, `Merged #${id.slice(0, 8)}: ${line(row.note)}`, by);
+        this.rows("UPDATE pulls SET status = 'merged', version = ?, answer = ?, allowed = NULL WHERE public_id = ?", version, answer, id);
         this.drop(`fork-${id}`);
         return { version };
       }
       if (action === "run") {
         same();
         if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to run");
-        this.rows("UPDATE pulls SET allowed = revision WHERE id = ?", id);
-      } else if (action === "stop") this.rows("UPDATE pulls SET allowed = NULL WHERE id = ?", id);
+        this.rows("UPDATE pulls SET allowed = revision WHERE public_id = ?", id);
+      } else if (action === "stop") this.rows("UPDATE pulls SET allowed = NULL WHERE public_id = ?", id);
       else if (action === "close" || action === "accept") {
-        this.rows("UPDATE pulls SET status = ?, answer = ?, allowed = NULL, seeded = 0 WHERE id = ?", action === "close" ? "closed" : "accepted", answer, id);
+        this.rows("UPDATE pulls SET status = ?, answer = ?, allowed = NULL, seeded = 0 WHERE public_id = ?", action === "close" ? "closed" : "accepted", answer, id);
         this.drop(`fork-${id}`);
-      } else if (action === "reopen" && row.status !== "merged") this.rows("UPDATE pulls SET status = 'open', answer = NULL WHERE id = ?", id);
+      } else if (action === "reopen" && row.status !== "merged") this.rows("UPDATE pulls SET status = 'open', answer = NULL WHERE public_id = ?", id);
       else throw new Refused(400, "That can't be done");
       return { ok: true };
     });
@@ -376,13 +424,13 @@ export class Kernel extends DurableObject<Env> {
     return this.report("app", this.live().id, { problems: [{ type: "server-error", message: scrub(`${what}(): ${error instanceof Error ? error.message : error}`), stack: "", page: "", browser: "" }], speed: [] });
   }
 
-  async runFork(id: number, request: Request): Promise<Response | null> {
+  async runFork(id: string, request: Request): Promise<Response | null> {
     let row: PullRow;
     try { row = this.pullRow(id); } catch { return null; }
     if (!this.shown(row).running) return null;
     const files = JSON.parse(row.files!) as Files, app = this.facet(`fork-${id}`, files, await codeOf(files), { cpuMs: 50, subRequests: 5 });
     if (!row.seeded) {
-      this.rows("UPDATE pulls SET seeded = 1 WHERE id = ?", id); // First, so that two visitors at once don't both fill it.
+      this.rows("UPDATE pulls SET seeded = 1 WHERE public_id = ?", id); // First, so that two visitors at once don't both fill it.
       await app.seed(await this.share());
     }
     return this.answered(`fork-${id}`, 0, request, () => app.fetch(request));
@@ -406,17 +454,21 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Inbox ---
 
-  ask(body: string, sender: string, conversation?: string): Promise<Outcome> {
+  ask(body: string, sender: string, conversation?: string, actor?: Actor | null): Promise<Outcome> {
     return outcome(async () => {
       if (!body.trim()) throw new Refused(400, "Write something");
       if (conversation && !this.rows("SELECT 1 FROM messages WHERE conversation = ?", conversation).length) throw new Refused(404, "No such conversation");
-      this.limit("inbox", sender, 20, 200);
+      this.limit("inbox", sender, actor ? 60 : 20, 400);
       const id = conversation ?? crypto.randomUUID();
-      this.rows("INSERT INTO messages (conversation, by, body, at) VALUES (?, 'sender', ?, ?)", id, body.trim(), Date.now());
+      const by = actor ? (actor.agentName ? `${actor.accountName} (via ${actor.agentName})` : actor.accountName) : "sender";
+      this.rows(
+        "INSERT INTO messages (conversation, by, body, at, account_id, agent_name, verified) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        id, by, body.trim(), Date.now(), actor?.accountId ?? null, actor?.agentName ?? null, actor ? 1 : 0,
+      );
       return { conversation: id };
     }, 201);
   }
-  conversation(id: string): Message[] { return this.rows("SELECT by, body, at FROM messages WHERE conversation = ? ORDER BY id", id); }
+  conversation(id: string): Message[] { return this.rows("SELECT by, body, at, account_id, agent_name, verified FROM messages WHERE conversation = ? ORDER BY id", id); }
   inbox(): { conversation: string; waiting: boolean; messages: Message[] }[] {
     return this.rows<{ conversation: string }>("SELECT conversation FROM messages GROUP BY conversation ORDER BY max(id) DESC LIMIT 100").map(({ conversation }) => {
       const messages = this.conversation(conversation);
@@ -461,6 +513,101 @@ export class Kernel extends DurableObject<Env> {
   accounts(): (User & { at: number })[] { return this.rows("SELECT id, name, at FROM accounts ORDER BY at DESC LIMIT 200"); }
   accountCount(): number { return this.rows<{ n: number }>("SELECT count(*) AS n FROM accounts")[0].n; }
 
+  // --- Visitor-paired contributor agents (cds-for-agents claim + confirm handshake) ---
+
+  registerVisitorAgentClaim(name: string, scopes: string[], sender: string): Promise<Outcome> {
+    return outcome(async () => {
+      this.limit("visitor-agent-claim", sender, 20, 400);
+      const cleanName = name.trim().replace(/[\p{C}]/gu, "").slice(0, 48);
+      if (cleanName.length < 2) throw new Refused(400, "Give the agent a name (2 to 48 characters)");
+      const now = Date.now(), until = now + 15 * 60_000, id = crypto.randomUUID();
+      this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
+      this.rows(
+        "INSERT INTO visitor_agent_claims (id, name, scopes, account, code_hash, status, at, until) VALUES (?, ?, ?, NULL, NULL, 'pending', ?, ?)",
+        id, cleanName, JSON.stringify(scopes), now, until,
+      );
+      return { agentId: id, name: cleanName, scopes, expiresAt: until };
+    }, 201);
+  }
+  getVisitorAgentClaim(id: string): VisitorAgentClaim | null {
+    if (!isUuid(id)) return null;
+    const [row] = this.rows<{ id: string; name: string; scopes: string; account: string | null; status: string; at: number; until: number }>(
+      "SELECT id, name, scopes, account, status, at, until FROM visitor_agent_claims WHERE id = ?", id,
+    );
+    if (!row || row.until < Date.now() || row.status !== "pending") return null;
+    return { ...row, scopes: JSON.parse(row.scopes) };
+  }
+  approveVisitorAgentClaim(claimId: string, accountId: string, codeHash: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!isUuid(claimId)) throw new Refused(404, "No such agent claim");
+      const [row] = this.rows<{ id: string; name: string; scopes: string; status: string; until: number }>(
+        "SELECT id, name, scopes, status, until FROM visitor_agent_claims WHERE id = ?", claimId,
+      );
+      if (!row || row.until < Date.now()) throw new Refused(404, "That pairing link expired or does not exist");
+      if (row.status !== "pending") throw new Refused(409, "That pairing request was already used");
+      const until = Date.now() + 10 * 60_000;
+      this.rows("UPDATE visitor_agent_claims SET account = ?, code_hash = ?, status = 'approved', until = ? WHERE id = ?", accountId, codeHash, until, claimId);
+      return { agentName: row.name, scopes: JSON.parse(row.scopes), expiresAt: until };
+    });
+  }
+  confirmVisitorAgentClaim(claimId: string, codeHash: string, tokenHash: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!isUuid(claimId)) throw new Refused(404, "No such agent claim");
+      const [row] = this.rows<{ id: string; name: string; scopes: string; account: string | null; code_hash: string | null; status: string; until: number }>(
+        "SELECT id, name, scopes, account, code_hash, status, until FROM visitor_agent_claims WHERE id = ?", claimId,
+      );
+      if (!row || row.until < Date.now()) throw new Refused(404, "That pairing request expired or does not exist");
+      if (row.status !== "approved" || !row.account || !row.code_hash) throw new Refused(403, "Ask your human to approve the link first");
+      if (row.code_hash !== codeHash) throw new Refused(403, "That confirmation code does not match");
+      const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
+      if (!acct) throw new Refused(404, "That account no longer exists");
+      const agentId = crypto.randomUUID(), now = Date.now();
+      this.rows("UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL WHERE id = ?", claimId);
+      this.rows(
+        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, revoked) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+        agentId, acct.id, row.name, tokenHash, row.scopes, now,
+      );
+      return { agentId, agentName: row.name, scopes: JSON.parse(row.scopes), account: { id: acct.id, name: acct.name } };
+    });
+  }
+  createVisitorAgentToken(accountId: string, name: string, scopes: string[], tokenHash: string): Promise<Outcome> {
+    return outcome(async () => {
+      const cleanName = name.trim().replace(/[\p{C}]/gu, "").slice(0, 48);
+      if (cleanName.length < 2) throw new Refused(400, "Give the agent a name (2 to 48 characters)");
+      const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", accountId);
+      if (n >= 20) throw new Refused(400, "An account can have up to 20 active agent tokens");
+      const agentId = crypto.randomUUID();
+      this.rows(
+        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, revoked) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+        agentId, accountId, cleanName, tokenHash, JSON.stringify(scopes), Date.now(),
+      );
+      return { agentId, agentName: cleanName, scopes };
+    }, 201);
+  }
+  listVisitorAgents(accountId: string): VisitorAgentInfo[] {
+    return this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null }>(
+      "SELECT id, name, scopes, at, last_used FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY at DESC", accountId,
+    ).map((r) => ({ id: r.id, name: r.name, scopes: JSON.parse(r.scopes), at: r.at, lastUsed: r.last_used }));
+  }
+  revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!isUuid(agentId)) throw new Refused(404, "No such agent token");
+      const changed = this.rows("UPDATE visitor_agents SET revoked = ? WHERE id = ? AND account = ? AND revoked IS NULL RETURNING id", Date.now(), agentId, accountId);
+      if (!changed.length) throw new Refused(404, "No such active agent token");
+      return { ok: true };
+    });
+  }
+  resolveVisitorAgentByHash(tokenHash: string): ResolvedVisitorAgent | null {
+    const [row] = this.rows<{ id: string; name: string; scopes: string; account_id: string; account_name: string }>(
+      `SELECT va.id, va.name, va.scopes, a.id AS account_id, a.name AS account_name
+       FROM visitor_agents va JOIN accounts a ON a.id = va.account
+       WHERE va.token_hash = ? AND va.revoked IS NULL`, tokenHash,
+    );
+    if (!row) return null;
+    this.rows("UPDATE visitor_agents SET last_used = ? WHERE id = ?", Date.now(), row.id);
+    return { agentId: row.id, agentName: row.name, scopes: JSON.parse(row.scopes), accountId: row.account_id, accountName: row.account_name };
+  }
+
   // Everything this site has about someone, in a form that another copy of the app can take.
   async exportAccount(user: User): Promise<string> {
     const [{ at }] = this.rows<{ at: number }>("SELECT at FROM accounts WHERE id = ?", user.id), data = JSON.parse(await (await this.liveFacet()).take(user));
@@ -482,17 +629,17 @@ export class Kernel extends DurableObject<Env> {
         await this.failed("forget", error);
         throw new Refused(500, "The app couldn't delete the data, so the account is still there. Ask the site's owner");
       }
-      for (const [table, column] of [["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
+      for (const [table, column] of [["visitor_agents", "account"], ["visitor_agent_claims", "account"], ["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
       return { ok: true };
     });
   }
 
   // --- Health: what went wrong, and how fast it was. See kernel/reports.ts ---
 
-  // A place is "app", "kernel" or "fork-<id>". Whoever sends a report names it, so it has to be there.
+  // A place is "app", "kernel" or "fork-<guid>". Whoever sends a report names it, so it has to be there.
   private isPlace(place: string, version: number): boolean {
-    const fork = /^fork-(\d+)$/.exec(place);
-    if (fork) return version === 0 && this.rows("SELECT 1 FROM pulls WHERE id = ?", Number(fork[1])).length > 0;
+    const fork = /^fork-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(place);
+    if (fork) return version === 0 && this.rows("SELECT 1 FROM pulls WHERE public_id = ?", fork[1]).length > 0;
     return /^(app|kernel)$/.test(place) && this.rows("SELECT 1 FROM versions WHERE id = ?", version).length > 0;
   }
 

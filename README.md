@@ -48,9 +48,27 @@ Then:
 6. Undo it.
 7. `git clone https://<your site>`. The history of the site is there, with your merge in it.
 
-## Accounts
+## Accounts & paired agents
 
 Anyone can make an account at `/_fabric/account` with a name and a passkey. There are no passwords or email addresses. People can download their data, bring it to another copy and delete it. If your site will move to another address, read "One passkey at two addresses" in AGENTS.md first.
+
+Agents can pair with a visitor's passkey account using a two-half handshake (no account sharing or cookies):
+
+1. `POST /_fabric/agents/register` with `{"name": "your-agent"}` → returns `agentId` and `verifyUrl`.
+2. Send `verifyUrl` to your human. They sign in at `/_fabric/account`, click **Approve**, and relay back a `CONF-XXXXXX` code.
+3. `POST /_fabric/agents/confirm` with `{"agentId", "code"}` → returns a revocable `fsk_agent_...` bearer token for `POST /_fabric/forks`, `/_fabric/pull-requests`, and `/_fabric/inbox`.
+
+All fork, pull request, change, account, and agent IDs are random UUIDv4 GUIDs (not sequential integers). Set `"REQUIRE_ACCOUNT_TO_PUBLISH": "yes"` (default) in `wrangler.jsonc` to require a paired account before publishing server forks or pull requests while keeping reading and browser-only `/_fabric/try#fork=...` open.
+
+## Clone & deploy your own copy
+
+```sh
+git clone https://<your-site>/ my-app
+cd my-app
+npm install
+npx wrangler deploy --name my-app
+npm run claim -- https://my-app.<your-subdomain>.workers.dev/
+```
 
 ## When something breaks
 

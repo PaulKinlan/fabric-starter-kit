@@ -7,15 +7,27 @@
 // - The owner's sign-in is separate, in sign-in.ts. An account here can't do what the owner can.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
-import type { Env, Kernel, User } from "./store.ts";
+import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
 const COOKIE = "fabric_account", MONTH = 30 * 86_400_000, MINUTES = 5 * 60_000;
 export const TICKET = "fabric-ticket"; // The name of the header, and of the field in forms.
+const ALLOWED_AGENT_SCOPES = new Set(["inbox", "forks", "pull-requests"]);
 
 export const toText = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 export const toBytes = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 export const random = (size = 32) => toText(crypto.getRandomValues(new Uint8Array(size)));
+export const confirmCode = () => `CONF-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+export const parseScopes = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return ["inbox", "forks", "pull-requests"];
+  const valid = [...new Set(value.map((s) => String(s)).filter((s) => ALLOWED_AGENT_SCOPES.has(s)))];
+  return valid.length ? valid : ["inbox", "forks", "pull-requests"];
+};
+export async function resolveVisitorAgent(request: Request, store: Store): Promise<ResolvedVisitorAgent | null> {
+  const token = /^Bearer (fsk_agent_[\w-]{20,200})$/.exec(request.headers.get("authorization") ?? "")?.[1];
+  if (!token) return null;
+  return store.resolveVisitorAgentByHash(await sha256(token));
+}
 
 // --- One passkey at several addresses ---
 
@@ -88,8 +100,8 @@ export async function accountStep(step: string, request: Request, env: Env, stor
   // Makes an account, or adds another passkey to the one that is signed in.
   if (step === "new-options") {
     if (!(await store.tryLimit("account", sender, 20, 2000))) throw new Refused(429, "Too many tries. Wait a day");
-    const name = who?.user.name ?? nameOf((await body()).name), id = who?.user.id ?? random(12);
-    const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userDisplayName: name, userID: toBytes(id), attestationType: "none", excludeCredentials: who ? (await store.passkeysOf(id)).map((id) => ({ id })) : [], authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
+    const name = who?.user.name ?? nameOf((await body()).name), id = who?.user.id ?? crypto.randomUUID();
+    const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userDisplayName: name, userID: new TextEncoder().encode(id), attestationType: "none", excludeCredentials: who ? (await store.passkeysOf(id)).map((id) => ({ id })) : [], authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
     return json({ options, id: await remember({ challenge: options.challenge, name, account: id, adding: Boolean(who) }) });
   }
   if (step === "new") {
@@ -113,6 +125,20 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     if (!verified) return wrong();
     await store.usedPasskey(passkey.id, authenticationInfo.newCounter);
     return start(passkey.account);
+  }
+  if (step === "agent-approve") {
+    const account = me().user, { claimId } = await body(), code = confirmCode();
+    const result = unpack<{ agentName: string; scopes: string[]; expiresAt: number }>(await store.approveVisitorAgentClaim(String(claimId ?? ""), account.id, await sha256(code)));
+    return json({ code, ...result });
+  }
+  if (step === "agent-create") {
+    const account = me().user, input = await body(), token = `fsk_agent_${random(32)}`;
+    const result = unpack<{ agentId: string; agentName: string; scopes: string[] }>(await store.createVisitorAgentToken(account.id, String(input.name ?? ""), parseScopes(input.scopes), await sha256(token)));
+    return json({ ...result, token });
+  }
+  if (step === "agent-revoke") {
+    const account = me().user, { agentId } = await body();
+    return json(unpack(await store.revokeVisitorAgent(account.id, String(agentId ?? ""))));
   }
   if (step === "name") { await store.renameAccount(me().user.id, nameOf((await body()).name)); return json({ ok: true }); }
   if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, 2_000_000))));

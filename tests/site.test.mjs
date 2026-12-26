@@ -12,7 +12,7 @@ const folder = mkdtempSync(join(tmpdir(), "fabric-"));
 let server, cookie, agent, account;
 
 before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:no", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
   for (let i = 0; i < 90; i++) {
     if (await fetch(`${site}/_fabric`).then((r) => r.ok, () => false)) return;
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -98,8 +98,14 @@ test("the owner's forms only work from the owner's page", async () => {
   assert.equal((await post("/_fabric/admin/undo", "id=1", { cookie })).status, 403);
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 test("a fork runs after the owner's yes, on its own data, and new code asks again", async () => {
   const { id, statusUrl } = await offer(heading("<h1>A shared garden</h1>", "<h1>My fork</h1>"));
+  assert.match(id, UUID_RE, "fork/PR IDs must be strong UUIDv4 GUIDs");
+  assert.equal((await get("/_fabric/pull-requests/1")).status, 404, "guessable integer PR ID returns 404");
+  assert.equal((await get("/_fabric/forks/1/")).status, 404, "guessable integer fork ID returns 404");
+  assert.equal((await get("/_fabric/changes/1")).status, 404, "guessable integer change ID returns 404");
   const at = `/_fabric/forks/${id}/`;
   assert.equal((await get(at)).status, 404);
   assert.equal((await owner("pull", { id, action: "run", revision: "0".repeat(64) })).status, 409, "only the code the owner saw");
@@ -258,6 +264,52 @@ test("what someone keeps stays theirs, and comes with them", async () => {
   await owner("undo", { id: await live() });
 });
 
+test("a visitor can pair an agent via cds-for-agents handshake and revoke it", async () => {
+  const regRes = await post("/_fabric/agents/register", JSON.stringify({ name: "steve-helper" }), { "content-type": "application/json" });
+  assert.equal(regRes.status, 201);
+  const reg = await regRes.json();
+  assert.match(reg.agentId, UUID_RE);
+  assert.equal(reg.verifyUrl, `${site}/_fabric/account?claim=${reg.agentId}`);
+
+  // Confirming before human approval fails closed.
+  const early = await post("/_fabric/agents/confirm", JSON.stringify({ agentId: reg.agentId, code: "CONF-000000" }), { "content-type": "application/json" });
+  assert.equal(early.status, 403);
+
+  // Human approves from signed-in /_fabric/account page.
+  const approveRes = await accountPost("agent-approve", { claimId: reg.agentId }, { cookie: account });
+  assert.equal(approveRes.status, 200);
+  const approved = await approveRes.json();
+  assert.match(approved.code, /^CONF-[0-9A-F]{6}$/);
+
+  // Wrong code fails; exact CONF-XXXXXX succeeds and mints fsk_agent_ token.
+  const badConfirm = await post("/_fabric/agents/confirm", JSON.stringify({ agentId: reg.agentId, code: "CONF-FFFFFF" }), { "content-type": "application/json" });
+  if (approved.code !== "CONF-FFFFFF") assert.equal(badConfirm.status, 403);
+  const confirmRes = await post("/_fabric/agents/confirm", JSON.stringify({ agentId: reg.agentId, code: approved.code }), { "content-type": "application/json" });
+  assert.equal(confirmRes.status, 200);
+  const paired = await confirmRes.json();
+  assert.match(paired.token, /^fsk_agent_[0-9a-f]{64}$/);
+
+  // whoami proves human + agent identity.
+  const whoami = await (await get("/_fabric/agents/whoami", { authorization: `Bearer ${paired.token}` })).json();
+  assert.equal(whoami.agentName, "steve-helper");
+  assert.equal(whoami.account.name, "Sam <b>");
+
+  // Paired agent submits a PR with verified attribution.
+  const prRes = await post("/_fabric/pull-requests", JSON.stringify({ note: "Paired PR", base: await live(), changes: heading("Anyone can plant", "Verified plant") }), { authorization: `Bearer ${paired.token}`, "content-type": "application/json" });
+  assert.equal(prRes.status, 201);
+  const pr = await prRes.json();
+  assert.match(pr.id, UUID_RE);
+  assert.equal(pr.verified, true);
+  const detail = await pull(pr.id);
+  assert.equal(detail.verified, true);
+  assert.equal(detail.agentName, "steve-helper");
+  assert.match(detail.by, /Sam <b> \(via steve-helper\)/);
+
+  // Revoking immediately invalidates the token.
+  assert.equal((await accountPost("agent-revoke", { agentId: paired.agentId }, { cookie: account })).status, 200);
+  assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${paired.token}` })).status, 401);
+});
+
 test("deleting an account takes its data and its sign-in", async () => {
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
   assert.equal((await accountPost("delete", {})).status, 401);
@@ -352,9 +404,38 @@ test("a new key comes with buttons to copy it", async () => {
 });
 
 test("a key that was taken back and a session that ended don't work", async () => {
-  const id = /name="id" value="([\w-]{12})"/.exec(await (await get("/_fabric/admin", { cookie })).text())[1];
+  const html = await (await get("/_fabric/admin", { cookie })).text();
+  const id = /action="\/_fabric\/admin\/agent-remove"[^>]*>[\s\S]*?name="id" value="([0-9a-f-]{36})"/.exec(html)[1];
   await owner("agent-remove", { id });
   assert.equal((await post("/_fabric/admin/mcp", { id: 1 }, { authorization: `Bearer ${agent}`, "content-type": "application/json" })).status, 401);
   await owner("sign-out", {});
   assert.equal((await get("/_fabric/admin", { cookie })).status, 401);
+});
+
+test("REQUIRE_ACCOUNT_TO_PUBLISH=yes gates anonymous forks/PRs while keeping reads and inbox open", async () => {
+  const gatedPort = 25_000 + Math.floor(Math.random() * 15_000);
+  const gatedSite = `http://localhost:${gatedPort}`;
+  const gatedDir = mkdtempSync(join(tmpdir(), "fabric-gated-"));
+  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:yes", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  try {
+    let up = false;
+    for (let i = 0; i < 60; i++) {
+      if (await fetch(`${gatedSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.ok(up, "gated wrangler dev started");
+    const info = await (await fetch(`${gatedSite}/_fabric`, { headers: { accept: "application/json" } })).json();
+    assert.equal(info.starterKit.requireAccountToPublish, true);
+    const anonFork = await fetch(`${gatedSite}/_fabric/forks`, { method: "POST", body: JSON.stringify({ note: "x", changes: heading("A", "B") }) });
+    assert.equal(anonFork.status, 401);
+    const errBody = await anonFork.json();
+    assert.equal(errBody.accountUrl, `${gatedSite}/_fabric/account`);
+    assert.equal(errBody.agentRegisterUrl, `${gatedSite}/_fabric/agents/register`);
+    const anonPr = await fetch(`${gatedSite}/_fabric/pull-requests`, { method: "POST", body: JSON.stringify({ note: "x" }) });
+    assert.equal(anonPr.status, 401);
+    const inboxRes = await fetch(`${gatedSite}/_fabric/inbox`, { method: "POST", body: "Anonymous question" });
+    assert.equal(inboxRes.status, 202);
+  } finally {
+    process.kill(-proc.pid);
+  }
 });

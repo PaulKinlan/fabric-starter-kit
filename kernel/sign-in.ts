@@ -52,7 +52,7 @@ export async function signInState(env: Env, store: Store) {
 export async function addAgent(store: Store, name: string): Promise<string> {
   const agents = (await get<AgentKey[]>(store, "agents")) ?? [], key = `fabric_${random()}`;
   if (!name.trim() || agents.length >= 20) throw new Refused(400, "Give it a name. There can be 20 at most");
-  await put(store, "agents", [...agents, { id: random(9), name: name.trim().slice(0, 60), hash: await sha256(key), at: Date.now() }]);
+  await put(store, "agents", [...agents, { id: crypto.randomUUID(), name: name.trim().slice(0, 60), hash: await sha256(key), at: Date.now() }]);
   return key;
 }
 export async function listAgents(store: Store) { return ((await get<AgentKey[]>(store, "agents")) ?? []).map(({ id, name, at }) => ({ id, name, at })); }
@@ -96,8 +96,8 @@ export async function signInStep(step: string, request: Request, env: Env, store
     await needCode(body.code);
     const owner = await get<Owner>(store, "owner"), name = owner?.name ?? String(body.name ?? "").trim().slice(0, 40);
     if (!name) throw new Refused(400, "Choose a name");
-    const userId = owner?.userId ?? random();
-    const options = await generateRegistrationOptions({ rpName: url.host, rpID, userName: name, userID: toBytes(userId), attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
+    const userId = owner?.userId ?? crypto.randomUUID();
+    const options = await generateRegistrationOptions({ rpName: url.host, rpID, userName: name, userID: new TextEncoder().encode(userId), attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
     return Response.json({ options, id: await remember({ challenge: options.challenge, name, userId }) });
   }
   if (step === "new") {
