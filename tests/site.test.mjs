@@ -52,6 +52,7 @@ const step = (name, body, origin = site) => post(`/_fabric/admin/sign-in/${name}
 
 test("a stranger can find and read the source, and every hash is right", async () => {
   const front = await get("/");
+  assert.equal((await fetch(site, { method: "HEAD" })).status, 200);
   assert.match(front.headers.get("link"), /rel="fabric"/);
   assert.match(await front.text(), /<base href="\/">/);
   assert.match(await (await get("/llms.txt")).text(), /_fabric\/pull-requests/);
@@ -64,7 +65,7 @@ test("a stranger can find and read the source, and every hash is right", async (
 
 test("the site is a Git remote", () => {
   const into = join(folder, "clone");
-  execFileSync("git", ["clone", "-q", `${site}/_fabric/git`, into]);
+  execFileSync("git", ["clone", "-q", site, into]);
   execFileSync("git", ["-C", into, "fsck", "--strict"], { stdio: "pipe" });
   assert.equal(readFileSync(join(into, "app/index.js"), "utf8"), readFileSync("app/index.js", "utf8"));
 });

@@ -21,6 +21,8 @@ export default {
     try {
       if (request.headers.get("service-worker") === "script") return plain("Service workers are off, since one could stand in front of /_fabric\n", 403);
       if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await fabric(request, env, url, store);
+      // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
+      if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP and without an account.\n\n${await help(url, store)}`);
       return live;
@@ -39,7 +41,7 @@ export default {
 function forApp(request: Request, path: string): Request {
   const url = new URL(request.url), headers = new Headers();
   for (const name of ["accept", "accept-language", "content-type"]) if (request.headers.has(name)) headers.set(name, request.headers.get(name)!);
-  return new Request(new URL(path + url.search, url.origin), { method: request.method, headers, body: request.body, redirect: "manual" });
+  return new Request(new URL(path + url.search, url.origin), { method: request.method === "HEAD" ? "GET" : request.method, headers, body: request.body, redirect: "manual" });
 }
 
 // `base` is where this copy of the app starts, for the addresses in its pages.
@@ -103,7 +105,7 @@ Files in app/ go live when the owner merges. Everything else, such as kernel/, c
 
 Fork it, without hosting anything: change it at ${at}/try, and it runs in your browser. If the owner agrees, your pull request also runs here, at ${at}/forks/<id>/, with data of its own.
 
-Fork it to a server of your own: git clone ${at}/git my-fork, then follow README.md in it.
+Fork it to a server of your own: git clone ${url.origin} my-fork, then follow AGENTS.md in it. It says how to turn the copy into a site of its own.
 
 Ask, or report a problem: POST plain text to ${at}/inbox. \`Location\` in the answer is your conversation: GET it to read the reply, POST to it to go on. Send security problems there, and not as a pull request.
 
@@ -140,7 +142,8 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   if (area === "fork" && get) return page("Fork this app", `<h1>Fork this app</h1>
 <h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
 <h2>On this server</h2><p>Offer your change as a pull request. If the owner agrees, it runs at an address of its own on this site.</p>
-<h2>On a server of your own</h2><pre>git clone ${escape(url.origin)}/_fabric/git my-fork
+<h2>With a coding agent</h2><p>Give it this, and say what you want:</p><pre>Fork ${escape(url.origin)} and build me a …</pre>
+<h2>On a server of your own</h2><pre>git clone ${escape(url.origin)} my-fork
 cd my-fork
 npm install
 npm run dev</pre><p>Then <code>npm run deploy</code>, which needs a Cloudflare account on the Workers Paid plan. README.md has the rest. The public data is at <a href="/_fabric/data/live">/_fabric/data/live</a>, and doesn't come with the clone.</p>`);

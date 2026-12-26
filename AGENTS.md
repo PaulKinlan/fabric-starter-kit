@@ -17,7 +17,7 @@ This repository is a working example. If you are starting something new, copy it
 
 Never let both write the same file. If a deploy also wrote `app/`, it would silently erase what the owner merged on the site. Here, a deploy brings `app/` only when the database is empty.
 
-**3. The history belongs to the site, and anyone can take it away.** Every version is also a Git commit, and the site is a Git remote: `git clone https://<site>/_fabric/git`. That holds the kernel too, so a clone is a complete site that can be deployed. GitHub is then a mirror or a backup, and nothing depends on it.
+**3. The history belongs to the site, and anyone can take it away.** Every version is also a Git commit, and the site is a Git remote: `git clone https://<site>`. Git asks for `/info/refs?service=git-upload-pack`, and the kernel sends that to `/_fabric/git`. So one address is enough to give to a person, a browser or an agent. That holds the kernel too, so a clone is a complete site that can be deployed. GitHub is then a mirror or a backup, and nothing depends on it.
 
 **4. A fork and a pull request are the same thing.** Both are a set of files that started from a version. It becomes a pull request when someone wants it merged, and stays a fork when they don't.
 
@@ -104,7 +104,7 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 
 ## Starting a new site
 
-1. Copy the repository: `git clone https://<site>/_fabric/git my-site`, or from GitHub. Change `name` in `wrangler.jsonc` and in `package.json`.
+1. Copy the repository: `git clone https://<site> my-site`, or from GitHub. If someone gave you only an address and said to fork it, this is what they meant. Change `name` in `wrangler.jsonc` and in `package.json`.
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
 3. Replace `app/` with what the person wants, under the rules above. Keep a visible link to `/_fabric/try` or `/_fabric/changes`, and one to the protocol.
 4. Ask the person what a stranger may read. The source and `share()` are both public.
@@ -118,7 +118,7 @@ Before the first deploy, delete `.wrangler/` if you changed `app/`: the local si
 
 - **To change the app**, change it on the site. As the owner's agent, use `make_fork` and give the person its address. A commit to `app/` in the repository does nothing to a site that already runs.
 - **To change the kernel**, change the repository and deploy. The site records the new kernel as a version of its own.
-- **To bring the repository up to date**: `git fetch https://<site>/_fabric/git main`, then `git checkout FETCH_HEAD -- app`.
+- **To bring the repository up to date**: `git fetch https://<site> main`, then `git checkout FETCH_HEAD -- app`.
 - **When the app is broken**: undo at `/_fabric/admin`.
 - **When the kernel is broken**: `npx wrangler rollback`. The versions of the app are in the database, and stay.
 
