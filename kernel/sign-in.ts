@@ -6,6 +6,7 @@
 //
 // This is only asked about addresses under /_fabric/admin, and the session cookie is only sent there.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
+import { passkeysFor, random, toBytes, toText } from "./accounts.ts";
 import { identify, isAccessConfigured } from "./access.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
 import type { Env, Kernel } from "./store.ts";
@@ -17,12 +18,9 @@ interface Owner { name: string; userId: string; passkeys: Passkey[] }
 interface AgentKey { id: string; name: string; hash: string; at: number }
 
 const COOKIE = "fabric_session", WEEK = 7 * 86_400_000, MINUTES = 5 * 60_000;
-const toText = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const toBytes = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const get = async <T>(store: Store, key: string) => JSON.parse((await store.getSetting(key)) ?? "null") as T | null;
 const take = async <T>(store: Store, key: string) => JSON.parse((await store.takeSetting(key)) ?? "null") as T | null;
 const put = (store: Store, key: string, value: unknown) => store.putSetting(key, JSON.stringify(value));
-const random = (size = 32) => toText(crypto.getRandomValues(new Uint8Array(size)));
 
 const cookieOf = (request: Request) => request.headers.get("cookie")?.split(/;\s*/).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
 
@@ -74,7 +72,7 @@ export async function signOut(request: Request, store: Store): Promise<string> {
 export async function signInStep(step: string, request: Request, env: Env, store: Store): Promise<Response> {
   if (signInMode(env) !== "passkey") throw new Refused(404, "This site signs in with Cloudflare Access");
   if (!(await store.tryLimit("sign-in", senderOf(request.headers.get("cf-connecting-ip")), 40, 1000))) throw new Refused(429, "Too many tries. Wait a day");
-  const url = new URL(request.url), rpID = url.hostname, body = JSON.parse(await readBody(request, 20_000));
+  const url = new URL(request.url), { rpID } = passkeysFor(url, env), body = JSON.parse(await readBody(request, 20_000));
   const remember = async (value: object) => {
     const id = random();
     await put(store, `challenge:${id}`, { ...value, until: Date.now() + MINUTES });

@@ -12,7 +12,11 @@
     // "off" lets the live app use cookies, localStorage and service workers. Its code could then act as the owner. See AGENTS.md.
     "APP_SANDBOX": "on",
     // "yes" lets the owner's agents merge, publish, undo and start a stranger's fork. They read strangers' words, so think first.
-    "AGENTS_MAY_PUBLISH": "no"
+    "AGENTS_MAY_PUBLISH": "no",
+    // A passkey belongs to one host name for good. Before you give a site another address, put the first one in PASSKEY_HOME, such as
+    // "my-site.me.workers.dev", and the new ones in ADDRESSES, with commas. Keep the first address working, or its passkeys stop.
+    "PASSKEY_HOME": "",
+    "ADDRESSES": ""
   },
   // Runs the app's code, live and in forks. Needs the Workers Paid plan when deployed. `wrangler dev` is free.
   "worker_loaders": [{ "binding": "LOADER" }],

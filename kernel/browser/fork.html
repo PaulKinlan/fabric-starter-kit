@@ -8,7 +8,7 @@
 // of its own and no network, so what runs here can't reach the site, its cookies or anything else.
 const frame = document.body.appendChild(document.createElement("iframe"));
 frame.title = "The fork's page";
-let app, store;
+let app, store, mine; // Someone who isn't signed in anywhere, so that an app with accounts can be tried.
 
 // The same `store` that the kernel gives the app, in memory.
 const createStore = () => {
@@ -40,7 +40,7 @@ const load = (files) => {
 };
 
 // The site's real address, so that an app can show it. Nothing is asked there: the app answers.
-const ask = (path, options = {}) => app.fetch(new Request(new URL(path, location.origin), options), { store });
+const ask = (path, options = {}) => app.fetch(new Request(new URL(path, location.origin), options), { store, user: { id: "you", name: "You" }, mine });
 const asData = async (response) => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   return `data:${response.headers.get("content-type") ?? "text/plain"};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
@@ -74,6 +74,7 @@ addEventListener("message", async ({ source, data, ports: [port] }) => {
   try {
     if (source === parent && data.files) {
       store = createStore();
+      mine = createStore();
       ({ default: app } = await load(data.files));
       await app.seed?.(data.data, { store });
       await visit("");

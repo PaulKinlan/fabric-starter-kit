@@ -24,7 +24,7 @@ echo "SETUP_CODE=pick-something-long" > .dev.vars
 npm run dev
 ```
 
-On the web, connect this repository to Cloudflare under Workers & Pages, or run `npm run deploy`. It needs the Workers Paid plan, because it runs code that isn't part of the deploy. Then add a secret named `SETUP_CODE`, with at least 12 random characters.
+On the web, connect this repository to Cloudflare under Workers & Pages, or run `npm run deploy`. It needs the Workers Paid plan, because it runs code that isn't part of the deploy. Then run `npm run claim -- https://<your site>/`, which prints a link that makes you the owner. Without a computer, add a secret named `SETUP_CODE` in the dashboard, with at least 12 random characters.
 
 For a small app to try things on, start with `APP_FOLDER=examples/garden npm run dev`.
 
@@ -37,6 +37,10 @@ Then:
 5. Run the pull request as a fork, look at it, then merge it. The live site changes at once.
 6. Undo it.
 7. `git clone https://<your site>`. The history of the site is there, with your merge in it.
+
+## Accounts
+
+Anyone can make an account at `/_fabric/account` with a name and a passkey. There are no passwords or email addresses. People can download their data, bring it to another copy and delete it. If your site will move to another address, read "One passkey at two addresses" in AGENTS.md first.
 
 ## Where the code lives
 

@@ -25,13 +25,21 @@ export function page(title: string, body: string, options: { status?: number; sc
 ${options.script ? `<script type="module" src="/_fabric/browser/${options.script}"></script>` : ""}
 </head>
 <body>
-<nav><a href="/">Back to the app</a> <a href="/_fabric/try">Try a change</a> <a href="/_fabric/changes">Changes</a> <a href="/_fabric/forks">Forks</a> <a href="/_fabric/admin">Owner</a></nav>
+<nav><a href="/">Back to the app</a> <a href="/_fabric/try">Try a change</a> <a href="/_fabric/changes">Changes</a> <a href="/_fabric/forks">Forks</a> <a href="/_fabric/account">Your account</a> <a href="/_fabric/admin">Owner</a></nav>
 <main>
 ${body}
 </main>
 </body>
 </html>`, { status: options.status ?? 200, headers });
 }
+
+const privacy = `<ul>
+<li>This site keeps your name, the public half of your passkey, and what you put into the app.</li>
+<li>It has no email address for you. When you make an account or sign in, it counts tries by network address, and uses each count for one day.</li>
+<li>The app learns your name and a number for you that is different on every site.</li>
+<li>The site's owner can read what you keep here. So can the app's code, and the owner decides what that code is.</li>
+<li>What you share with others in the app is theirs to see. The app decides what that is.</li>
+</ul>`;
 
 const state = (pull: Pull) => (pull.status === "merged" ? `merged in version ${pull.version}` : pull.status);
 const title = (note: string) => escape(note.trim().split("\n")[0].slice(0, 120) || "No note");
@@ -70,9 +78,9 @@ ${pull.status === "open" ? `<label>Answer, which everyone can read (optional)<te
 
 export interface AdminView {
   who: Who; access: boolean; done: string; pulls: (Pull & { diff: Record<string, string> })[]; forks: (Pull & { diff: Record<string, string> })[]; versions: Version[];
-  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[];
+  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number;
 }
-export const adminPage = ({ who, access, done, pulls, forks, versions, inbox, agents }: AdminView) => page("Owner", `<h1>Owner</h1>
+export const adminPage = ({ who, access, done, pulls, forks, versions, inbox, agents, accounts, people }: AdminView) => page("Owner", `<h1>Owner</h1>
 <form method="post" action="/_fabric/admin/sign-out" class="actions"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a href="/cdn-cgi/access/logout">Sign out</a>` : `<button>Sign out</button>`}</form>
 ${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
 <p class="actions"><a class="button" href="/_fabric/try?owner">Edit the app</a></p>
@@ -87,10 +95,35 @@ ${messages.map((message) => `<div class="words"><strong>${escape(message.by)}</s
 <form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`).join("") || "<p>No messages yet.</p>"}
 <h2>Versions</h2>
 <ul class="list">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo">${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo") : ""}</form></li>`).join("")}</ul>
+<h2>People</h2>
+<p>${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey.</p>
+${accounts.length ? `<details><summary>Newest accounts</summary><ul class="list">${accounts.map((account) => `<li><form method="post" action="/_fabric/admin/account-remove">${escape(account.name)} <span>since ${when(account.at)}</span> ${button("id", account.id, "Delete with its data")}</form></li>`).join("")}</ul></details>` : ""}
 <h2>Your agents</h2>
 ${access ? "<p>Agents use the Access service token, at <code>/_fabric/admin/mcp</code>.</p>" : `<p>An agent with a key can use the tools at <code>/_fabric/admin/mcp</code>: read, answer, close and make forks.</p>
 <ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove">${escape(agent.name)} <span>since ${when(agent.at)}</span> ${button("id", agent.id, "Take the key back")}</form></li>`).join("")}</ul>
 <form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60"></label><button>Make a key</button></form>`}`);
+
+export const accountPage = (host: string, me: { name: string; passkeys: number } | null) => page("Your account", me ? `<h1>${escape(me.name)}</h1>
+<p>You're signed in at ${escape(host)}. <button id="leave">Sign out</button></p>
+<p id="problem" role="alert"></p>
+<h2>Passkeys</h2>
+<p>${me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`}</p>
+<p><button id="another">Add a passkey</button></p>
+<h2>Your data</h2>
+<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
+<form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>
+<h2>Name</h2>
+<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>
+<h2>Privacy</h2>
+${privacy}
+<h2>Delete this account</h2>
+<form id="delete"><label class="check"><input type="checkbox" required> Delete my account and my data. This can't be undone.</label><button>Delete it</button></form>` : `<h1>Your account</h1>
+<p>No password and no email address. Your phone or computer keeps a passkey, and opens it with your fingerprint, face or PIN.</p>
+<p id="problem" role="alert"></p>
+<div class="columns"><form id="make"><h2>New here</h2><label>Your name, as others will see it<input name="name" required maxlength="40" autocomplete="nickname"></label><button class="main">Make an account</button></form>
+<div><h2>Been here before</h2><p><button id="enter">Sign in with your passkey</button></p></div></div>
+<h2>Privacy</h2>
+${privacy}`, { script: "account.js" });
 
 export const signInPage = (access: boolean, { hasOwner, canSetUp }: { hasOwner: boolean; canSetUp: boolean }) => page("Owner", access
   ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
