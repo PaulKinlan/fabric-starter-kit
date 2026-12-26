@@ -193,7 +193,7 @@ test("an agent without an account makes an app from the blank page", async () =>
   const again = await (await post(new URL(made.statusUrl).pathname, { note: "Still blank", changes: blank })).json();
   assert.equal(again.id, made.id);
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
-  assert.ok((await (await get("/")).text()).includes(`Go to ${site} and follow`));
+  assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
 });
 
@@ -265,6 +265,89 @@ test("deleting an account takes its data and its sign-in", async () => {
   assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
   const again = await (await accountPost("options", {})).json();
   assert.equal((await accountPost("check", { id: again.id, response: signed(again.options.challenge) })).status, 403);
+});
+
+const problems = async (place, key = agent) => JSON.parse((await tool("read_health", place ? { place } : {}, key)).text);
+const beacon = (place, reports, headers = {}) => post(`/_fabric/reports/${place}`, reports, { "content-type": "text/plain", "user-agent": "Mozilla/5.0 (Linux; Android 10; K) Chrome/159.0.0.0 Mobile", ...headers });
+
+test("every page says where to report, and a visitor can say no", async () => {
+  const version = await live(), front = await get("/"), to = `${site}/_fabric/reports/app/${version}`;
+  assert.equal(front.headers.get("reporting-endpoints"), `default="${to}"`);
+  assert.equal(front.headers.get("document-policy"), "include-js-call-stacks-in-crash-reports");
+  assert.match(front.headers.get("content-security-policy-report-only"), /report-uri http/);
+  assert.ok((await front.text()).includes(`<script data-to="${to}">`));
+  const kernel = await get("/_fabric/changes");
+  assert.match(kernel.headers.get("content-security-policy"), /report-uri http.*\/kernel\/\d+$/);
+  assert.match(await kernel.text(), /report\.js" data-to=/);
+  const choice = await post("/_fabric/reports/choice", "reports=off", { origin: site });
+  assert.equal(choice.status, 303);
+  assert.equal((await post("/_fabric/reports/choice", "reports=off", { origin: "https://evil.example" })).status, 403);
+  for (const no of [{ "sec-gpc": "1" }, { cookie: choice.headers.get("set-cookie").split(";")[0] }]) for (const path of ["/", "/_fabric/changes"]) {
+    const quiet = await get(path, no);
+    assert.equal(quiet.headers.get("reporting-endpoints"), null);
+    assert.doesNotMatch(await quiet.text(), /data-to=/);
+  }
+  assert.match(await (await get("/_fabric/reports")).text(), /Report nothing from this browser/);
+});
+
+test("reports become groups that the owner and their agents see", async () => {
+  const version = await live(), at = `app/${version}`, error = (n) => ({ type: "error", url: `${site}/bed?name=Sam`, body: { message: `Row ${n} of <b>sam@example.com</b>`, stack: `Error\n at f (${site}/page.js?k=1:3:${n})` } });
+  assert.equal((await beacon(at, [error(1), { type: "speed", body: { LCP: 1200, CLS: 0.02 } }])).status, 204);
+  assert.equal((await beacon(at, [error(2)])).status, 204);
+  assert.equal((await beacon(at, [{ type: "crash", url: `${site}/`, body: { reason: "oom" } }], { "content-type": "application/reports+json" })).status, 204);
+  const died = (visit) => ({ type: "tab-died", url: `${site}/bed`, body: { visit, message: `Died ${visit}` } });
+  await beacon(at, [{ type: "speed", body: { visit: "closed-well" } }]);
+  assert.equal((await beacon(at, [died("closed-well"), died("crashed")])).status, 204);
+  assert.equal((await fetch(`${site}/_fabric/reports/${at}`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type" } })).headers.get("access-control-allow-origin"), "*");
+  assert.equal((await beacon(at, [error(3)], { "sec-gpc": "1" })).status, 204);
+  assert.equal((await beacon("app/9999", [error(1)])).status, 404);
+  assert.equal((await beacon("fork-9999/0", [error(1)])).status, 404);
+  assert.equal((await beacon(at, "{")).status, 400);
+  assert.equal((await beacon(at, "x".repeat(70_000))).status, 413);
+  const { problems: list, speed } = await problems("app"), found = list.find(({ type }) => type === "error");
+  assert.deepEqual([found.count, found.message, found.page, found.browser, found.lastVersion], [2, "Row 2 of <b><email></b>", "/bed", "Chrome 159 on Android", version]);
+  assert.ok(!JSON.stringify(list).includes("Sam") && !found.stack.includes("k=1"));
+  assert.ok(list.some(({ message }) => message === "The tab crashed: oom"));
+  assert.deepEqual(list.filter(({ type }) => type === "tab-died").map(({ message }) => message), ["Died crashed"], "a reload isn't a crash");
+  assert.ok(speed.some(({ metric, p75 }) => metric === "LCP" && Math.abs(p75 - 1200) < 60) && speed.some(({ metric }) => metric === "server"));
+  const page = await (await get("/_fabric/admin", { cookie })).text();
+  assert.ok(page.includes("Row 2 of &#60;b&#62;") && page.includes("Largest content"));
+  assert.equal((await owner("problem-clear", { key: found.key })).status, 303);
+  assert.ok(!(await problems("app")).problems.some(({ key }) => key === found.key));
+});
+
+test("what a fork's server code logs and how it fails reach its author and the owner", async () => {
+  const code = `export default { fetch(request) { if (request.url.includes("/bad")) { console.error("About to fail", new Error("inner")); throw new TypeError("No such bed 12"); } return new Response("<head></head>ok", { headers: { "content-type": "text/html", "reporting-endpoints": 'default="https://evil.example/"', "fabric-said": "x" } }); } }`;
+  const { id, statusUrl } = await offer([{ path: "app/index.js", new: code }], "Fails", await live());
+  await owner("pull", { id, action: "run", revision: (await pull(id)).revision });
+  const good = await get(`/_fabric/forks/${id}/`);
+  assert.equal(good.headers.get("reporting-endpoints"), `default="${site}/_fabric/reports/fork-${id}/0"`);
+  assert.equal(good.headers.get("fabric-said"), null);
+  assert.match(good.headers.get("content-security-policy"), new RegExp(`connect-src [^;]*/_fabric/reports/fork-${id}/0 `));
+  const bad = await get(`/_fabric/forks/${id}/bad?token=secret`);
+  assert.equal(bad.status, 500);
+  assert.doesNotMatch(await bad.text(), /No such bed/, "visitors don't see the error");
+  const { starterKit } = await (await fetch(statusUrl)).json(), list = starterKit.reports.problems;
+  const failed = list.find(({ type }) => type === "server-error"), logged = list.find(({ type }) => type === "server-log");
+  assert.equal(failed.message, "TypeError: No such bed 12");
+  assert.match(failed.stack, /index\.js/);
+  assert.equal(failed.page, "GET /bad");
+  assert.equal(logged.message, "About to fail Error: inner");
+  assert.ok(list.every(({ place }) => place === `fork-${id}`) && !JSON.stringify(list).includes("secret"));
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /No such bed 12/);
+});
+
+test("one sender can't flood the reports", async () => {
+  const sent = await Promise.all(Array.from({ length: 40 }, () => beacon(`app/1`, [{ type: "error", body: { message: "again" } }])));
+  assert.ok(sent.some(({ status }) => status === 429));
+  assert.equal((await get("/")).status, 200);
+});
+
+test("a new key comes with buttons to copy it", async () => {
+  const page = await (await owner("agent", { name: "Second <i>" })).text();
+  assert.match(page, /value="fabric_[\w-]+" readonly/);
+  assert.match(page, /data-copy="key" class="main">Copy key/);
+  assert.ok(page.includes("Second &#60;i&#62;"));
 });
 
 test("a key that was taken back and a session that ended don't work", async () => {

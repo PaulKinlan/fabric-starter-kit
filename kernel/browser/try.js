@@ -27,13 +27,14 @@ const visiting = (name) => {
 };
 
 const live = await fetch("/_fabric/try/start").then(json);
-let files = { ...live.files };
+let files = { ...live.files }, visited = 0; // The published fork that runs here, as long as nobody edits it.
 const hash = new URLSearchParams(location.hash.slice(1));
 try {
   if (hash.has("change")) {
     const change = await fetch(`/_fabric/pull-requests/${Number(hash.get("change"))}`, { headers: { accept: "application/json" } }).then(json);
     if (!change.app) throw new Error("That one is only words, so there is nothing to run");
     files = change.app;
+    visited = change.id;
     visiting(change.note.trim().split("\n")[0].slice(0, 120));
   } else if (hash.has("fork")) {
     for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
@@ -49,7 +50,7 @@ path.append(...Object.keys(files).sort().map((name) => new Option(name)));
 path.value = "app/index.js";
 show();
 path.addEventListener("change", show);
-text.addEventListener("input", () => { files[path.value] = text.value; });
+text.addEventListener("input", () => { files[path.value] = text.value; visited = 0; tell.hidden = true; });
 if (location.search === "?owner") document.querySelector("#publish").hidden = false;
 
 form.addEventListener("submit", async (event) => {
@@ -74,9 +75,26 @@ form.addEventListener("submit", async (event) => {
   } catch (error) { say(error.message); }
 });
 
+// What people type into a fork stays in this tab, and a fork could hide it in an error. So a person reads the words first, and sends them or not.
+const tell = document.querySelector("#tell"), told = tell.querySelector("[role=status]");
+let words = "";
+const stopped = (problem) => {
+  words = problem.slice(0, 500);
+  if (!visited) return say(`Something went wrong in the fork: ${words}`);
+  tell.querySelector("pre").textContent = words;
+  tell.querySelector("button").disabled = false;
+  told.textContent = "";
+  tell.hidden = false;
+};
+tell.querySelector("button").addEventListener("click", async ({ target }) => {
+  target.disabled = true;
+  const { ok, status } = await fetch(`/_fabric/reports/fork-${visited}/0`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ type: "told", body: { message: words } }) }).catch(() => ({}));
+  told.textContent = ok ? "Sent. Thank you." : status === 429 ? "That's enough for now." : "That didn't arrive.";
+});
+
 addEventListener("message", ({ source, data }) => {
   if (source !== frame.contentWindow) return;
   if (data === "ready") run();
-  else if (typeof data?.problem === "string") say(`The fork stopped: ${data.problem.slice(0, 500)}`);
+  else if (typeof data?.problem === "string") stopped(data.problem);
 });
 frame.src = frame.src; // It may have loaded before this script listened.

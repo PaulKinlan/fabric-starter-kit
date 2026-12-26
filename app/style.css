@@ -1,11 +1,25 @@
-:root { font: 18px/1.5 system-ui, sans-serif; background: light-dark(#fff, #121416); color: light-dark(#17191c, #e8eaec); --line: light-dark(#767b80, #858b91); }
-body { min-height: 100dvh; margin: 0; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 40px; }
-main { flex: 1; width: 100%; max-width: 620px; margin: 0 auto; padding-top: 8vh; }
-h1 { font-size: clamp(1.7rem, 6vw, 2.4rem); line-height: 1.15; margin: 0 0 32px; text-wrap: balance; }
-label { display: block; margin: 0 0 6px; font-weight: 600; }
-input, textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 0 0 20px; }
-textarea { resize: vertical; field-sizing: content; }
-button { font: inherit; font-weight: 600; min-height: 48px; padding: 0 28px; margin-right: 12px; border: 0; border-radius: 6px; background: light-dark(#17191c, #e8eaec); color: light-dark(#fff, #121416); cursor: pointer; }
-:focus-visible { outline: 3px solid light-dark(#0b57a4, #8fc1ff); outline-offset: 2px; }
-footer { display: flex; flex-wrap: wrap; gap: 8px 20px; width: 100%; max-width: 620px; margin: 0 auto; font-size: 1rem; }
-a { color: inherit; }
+/* The cloth on top is undyed until someone types what they want. copy.txt then weaves a pattern from their words. */
+:root {
+  font: 18px/1.55 "Avenir Next", Seravek, "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;
+  --ink: light-dark(#1a2340, #e6eaf4); --faint: light-dark(#56607c, #a3aec8); --indigo: light-dark(#2f3f9e, #a9b8ff); --on-indigo: light-dark(#fff, #131a2b); --panel: light-dark(#fff, #1b2438); --weld: #e9b93a;
+  background: light-dark(#eef1f6, #131a2b); color: var(--ink);
+}
+body { min-height: 100dvh; margin: 0; display: flex; flex-direction: column; }
+#cloth { display: block; width: 100%; height: clamp(120px, 24dvh, 240px); image-rendering: pixelated; background: light-dark(#dde2ec, #222c44); }
+main, footer { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 20px; box-sizing: border-box; }
+main { flex: 1; padding-top: 32px; }
+h1 { font-size: clamp(2rem, 8vw, 3.1rem); line-height: 1.08; letter-spacing: -.03em; margin: 0 0 32px; text-wrap: balance; }
+h2 { font-size: 1.35rem; letter-spacing: -.01em; margin: 48px 0 12px; }
+label { display: block; font-weight: 600; }
+input { display: block; width: 100%; box-sizing: border-box; min-height: 56px; margin: 6px 0 20px; padding: 8px 0; font: inherit; font-size: 1.2rem; color: inherit; background: none; border: 0; border-bottom: 3px solid var(--indigo); border-radius: 0; }
+input::placeholder { color: var(--faint); opacity: 1; }
+.note { padding: 18px 20px; color: #fff; background: #2f3f9e; border-radius: 16px; }
+textarea { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 14px; padding: 0; font: inherit; color: inherit; background: none; border: 0; resize: none; field-sizing: content; overflow-wrap: anywhere; }
+button { font: inherit; font-weight: 700; min-height: 48px; padding: 0 28px; margin-right: 12px; color: #1a2340; background: var(--weld); border: 0; border-radius: 10px; cursor: pointer; }
+button:hover { background: #f3cb5c; } button:active { transform: translateY(1px); }
+.note p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 0; margin: 0; }
+ol { margin: 0; padding-left: 1.4em; } li { padding: 6px 0 6px 6px; } li::marker { font-weight: 700; color: var(--indigo); }
+.agent { margin: 40px 0; padding: 14px 18px; background: var(--panel); border-radius: 12px; overflow-wrap: anywhere; }
+a { color: var(--indigo); text-underline-offset: 3px; }
+input:focus-visible { outline: 0; border-color: var(--weld); box-shadow: 0 3px 0 var(--weld); } :is(a, button, textarea):focus-visible { outline: 3px solid var(--weld); outline-offset: 3px; } button:focus-visible { outline-color: #fff; }
+footer { display: flex; flex-wrap: wrap; gap: 4px 24px; padding-block: 12px 28px; font-size: 1rem; } footer a { padding: 10px 0; }
