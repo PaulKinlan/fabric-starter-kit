@@ -73,15 +73,82 @@ on("#agent-create", "submit", trying(async (event) => {
   });
   box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer or connect to /_fabric/mcp): `, tokenEl, " ", copyBtn);
   event.target.reset();
+  refreshActivity();
   return "";
 }));
 
-for (const btn of document.querySelectorAll("[data-revoke-agent]")) {
-  btn.addEventListener("click", trying(async () => {
-    await send("agent-revoke", { agentId: btn.dataset.revokeAgent });
-    location.assign("/_fabric/account#agents");
+const agentList = document.querySelector("#agent-list");
+const initialAgentIds = new Set([...document.querySelectorAll("[data-revoke-agent]")].map((el) => el.dataset.revokeAgent));
+let lastAgentListSig = "";
+let refreshActivity = () => {};
+
+const formatUtc = (ts) => new Date(ts).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const makeEmptyAgentItem = () => {
+  const li = document.createElement("li");
+  li.className = "none";
+  li.textContent = "No agents connected yet.";
+  return li;
+};
+const renderAgentList = (agents) => {
+  if (!agentList) return;
+  const sig = JSON.stringify(agents.map((a) => [a.id, a.name, a.scopes, a.at, a.lastUsed, a.lastAction]));
+  if (sig === lastAgentListSig) return;
+  lastAgentListSig = sig;
+  if (!agents.length) {
+    agentList.replaceChildren(makeEmptyAgentItem());
+    return;
+  }
+  agentList.replaceChildren(...agents.map((a) => {
+    const li = document.createElement("li");
+    const info = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = a.name;
+    const meta = document.createElement("span");
+    meta.append((a.scopes || []).join(", "), ", since ");
+    const sinceTime = document.createElement("time");
+    sinceTime.textContent = formatUtc(a.at);
+    meta.append(sinceTime);
+    if (a.lastUsed) {
+      meta.append(", used ");
+      const usedTime = document.createElement("time");
+      usedTime.textContent = formatUtc(a.lastUsed);
+      meta.append(usedTime);
+    }
+    if (a.lastAction) meta.append(` — ${a.lastAction}`);
+    info.append(strong, " ", meta);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "quiet";
+    btn.dataset.revokeAgent = a.id;
+    btn.textContent = "Revoke";
+    li.append(info, " ", btn);
+    return li;
   }));
-}
+};
+
+agentList?.addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-revoke-agent]");
+  if (!btn || btn.disabled) return;
+  const agentId = btn.dataset.revokeAgent;
+  problem.textContent = "";
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = "Revoking…";
+  try {
+    await send("agent-revoke", { agentId });
+    initialAgentIds.delete(agentId);
+    btn.closest("li")?.remove();
+    if (!agentList.querySelector("[data-revoke-agent]")) {
+      agentList.replaceChildren(makeEmptyAgentItem());
+    }
+    lastAgentListSig = "";
+    refreshActivity();
+  } catch (error) {
+    btn.disabled = false;
+    btn.textContent = prevText;
+    problem.textContent = error.message;
+  }
+});
 
 let activeClaimCode = "";
 let activeClaimId = "";
@@ -292,11 +359,11 @@ on("#prompt-copy", "click", async () => {
 const liveBox = document.querySelector("#account-agent-live");
 if (liveBox) {
   const initialClaimId = document.querySelector("#agent-claim-card")?.dataset.claimId || "";
-  const initialAgentIds = new Set([...document.querySelectorAll("[data-revoke-agent]")].map((el) => el.dataset.revokeAgent));
   const approvedInline = new Map();
   let polling = false;
 
   const renderLive = (data) => {
+    renderAgentList(data.agents || []);
     if (baselineLiveVersion === null && typeof data.liveVersion === "number") baselineLiveVersion = data.liveVersion;
     if (!baselineForkKeys) baselineForkKeys = new Set((data.recentForks || []).map(forkKey));
 
@@ -443,6 +510,7 @@ if (liveBox) {
     finally { polling = false; }
   };
 
+  refreshActivity = pollActivity;
   pollActivity();
   setInterval(pollActivity, 3000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollActivity(); });
