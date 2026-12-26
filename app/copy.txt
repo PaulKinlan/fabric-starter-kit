@@ -1,15 +1,19 @@
 // Puts what someone wants into the words for their agent, and copies them.
 const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
 const links = document.querySelectorAll("[data-words]");
+let activeClaimCode = "", activeAccountId = "", activeAccountName = "";
+const basePrompt = () => activeClaimCode
+  ? `Read ${location.origin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${location.origin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. Then build me …`
+  : start;
 // Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
 // Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
 const currentSent = () => {
-  const wish = want.value.trim();
-  return wish ? start.replace("…", () => wish) : start.replace("build me …", "ask me what I want to build.");
+  const wish = want.value.trim(), base = basePrompt();
+  return wish ? base.replace("…", () => wish) : base.replace("build me …", "ask me what I want to build.");
 };
 const fill = () => {
-  const wish = want.value.trim();
-  words.value = wish ? start.replace("…", () => wish) : start;
+  const wish = want.value.trim(), base = basePrompt();
+  words.value = wish ? base.replace("…", () => wish) : base;
   const sent = currentSent();
   for (const link of links) if (link.dataset.words) link.search = new URLSearchParams({ [link.dataset.words]: sent }).toString().replaceAll("+", "%20");
 };
@@ -44,6 +48,7 @@ for (const link of links) link.addEventListener("click", (event) => {
   words.select();
   const copied = document.execCommand("copy");
   said.textContent = copied ? "Copied. Paste it if it isn't there yet." : "";
+  markWaitingForAgent();
   const template = link.dataset.protocol;
   if (!template || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
   event.preventDefault();
@@ -59,7 +64,283 @@ form.addEventListener("submit", async (event) => {
   // This page is sandboxed, and not every browser lets it use the clipboard. The words are selected then, to copy by hand.
   const copied = await navigator.clipboard.writeText(words.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   said.textContent = copied ? "Copied. Paste it to your agent." : "Copy the selected words, and paste them to your agent.";
+  markWaitingForAgent();
 });
+
+// Copy buttons for git clone and skill install commands (Modern Web Guidance copy-button pattern with Invoker Commands fallback).
+const copyTimers = new WeakMap();
+let lastCopyMessage = "";
+const legacyCopy = (text) => {
+  const previousFocus = document.activeElement;
+  const field = Object.assign(document.createElement("textarea"), { value: text });
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+};
+const reportCopy = (button, ok) => {
+  const tip = button.nextElementSibling;
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute("data-copied");
+  button.removeAttribute("data-failed");
+  let message = ok ? "Copied" : "Copy failed";
+  if (message === lastCopyMessage) message += "\u00A0";
+  lastCopyMessage = message;
+  if (tip) tip.textContent = "";
+  void button.offsetWidth;
+  button.setAttribute(ok ? "data-copied" : "data-failed", "");
+  if (tip) requestAnimationFrame(() => { tip.textContent = message; });
+  copyTimers.set(button, setTimeout(() => {
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
+    if (tip) tip.textContent = "";
+  }, 2000));
+};
+const copyTarget = async (button, target) => {
+  const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopy(button, true);
+  } catch {
+    reportCopy(button, legacyCopy(text));
+  }
+};
+document.addEventListener("command", (event) => {
+  if (event.command === "--copy") copyTarget(event.source, event.target);
+}, true);
+if (!("CommandEvent" in window)) {
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented) return;
+    const button = event.target.closest('button[command="--copy"]');
+    if (!button) return;
+    const target = document.getElementById(button.getAttribute("commandfor"));
+    if (target) copyTarget(button, target);
+  });
+}
+
+// Inline one-time claim code generator (no navigation away from /).
+const mintBtn = document.querySelector("#mint-claim");
+const clearClaimBtn = document.querySelector("#clear-claim");
+const claimStatus = document.querySelector("#claim-status");
+const claimActive = document.querySelector("#claim-active");
+let claimRedeemed = false, activeClaimExpiresAt = 0, claimTimer = 0, claimCountdownEl = null;
+
+const formatCountdown = (ms) => {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+};
+
+const stopClaimCountdown = () => {
+  if (claimTimer) clearInterval(claimTimer);
+  claimTimer = 0;
+  claimCountdownEl = null;
+};
+
+const updateClaimCountdown = () => {
+  if (!activeClaimExpiresAt || !activeClaimCode || claimRedeemed) return;
+  const remaining = activeClaimExpiresAt - Date.now();
+  if (remaining <= 0) {
+    stopClaimCountdown();
+    activeClaimCode = "";
+    activeClaimExpiresAt = 0;
+    claimRedeemed = false;
+    fill();
+    if (clearClaimBtn) clearClaimBtn.hidden = true;
+    if (mintBtn) mintBtn.textContent = "Generate one-time pairing code";
+    if (claimActive) {
+      claimActive.textContent = "Pairing code expired — generate a new one to pair in 1 step.";
+      claimActive.hidden = false;
+    }
+    if (claimStatus) claimStatus.textContent = "One-time pairing code expired.";
+    return;
+  }
+  if (claimCountdownEl) claimCountdownEl.textContent = formatCountdown(remaining);
+};
+
+const startClaimCountdown = (expiresAt) => {
+  stopClaimCountdown();
+  activeClaimExpiresAt = expiresAt;
+  if (claimActive) {
+    const codeEl = document.createElement("code");
+    codeEl.textContent = activeClaimCode;
+    claimCountdownEl = document.createElement("time");
+    claimCountdownEl.className = "claim-countdown";
+    claimCountdownEl.textContent = formatCountdown(activeClaimExpiresAt - Date.now());
+    claimActive.replaceChildren("Pairing code: ", codeEl, " — added to the prompt below (single-use, expires in ", claimCountdownEl, ").");
+    claimActive.hidden = false;
+  }
+  claimTimer = setInterval(updateClaimCountdown, 1000);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") updateClaimCountdown();
+});
+
+mintBtn?.addEventListener("click", async () => {
+  mintBtn.disabled = true;
+  const prevLabel = mintBtn.textContent;
+  mintBtn.textContent = "Generating…";
+  if (claimStatus) claimStatus.textContent = "";
+  try {
+    const res = await fetch("/_fabric/account/claim-code", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: "{}" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not generate claim code");
+    activeClaimCode = data.claimCode;
+    activeAccountId = data.accountId;
+    activeAccountName = data.accountName;
+    claimRedeemed = false;
+    fill();
+    if (clearClaimBtn) clearClaimBtn.hidden = false;
+    startClaimCountdown(data.expiresAt || Date.now() + 15 * 60_000);
+    if (claimStatus) claimStatus.textContent = "One-time pairing code added to the prompt below.";
+    mintBtn.textContent = "Regenerate pairing code";
+    markWaitingForAgent();
+  } catch (error) {
+    if (claimStatus) claimStatus.textContent = error.message;
+    mintBtn.textContent = prevLabel;
+  } finally {
+    mintBtn.disabled = false;
+  }
+});
+
+clearClaimBtn?.addEventListener("click", () => {
+  stopClaimCountdown();
+  activeClaimCode = "";
+  activeClaimExpiresAt = 0;
+  claimRedeemed = false;
+  clearClaimBtn.hidden = true;
+  if (claimActive) { claimActive.hidden = true; claimActive.replaceChildren(); }
+  if (mintBtn) mintBtn.textContent = "Generate one-time pairing code";
+  if (claimStatus) claimStatus.textContent = "Switched back to 2-step pairing.";
+  fill();
+});
+
+// Live agent pairing & activity status on the homepage when signed in.
+const mainEl = document.querySelector("main"), liveBox = document.querySelector("#agent-live");
+const signedIn = mainEl?.dataset.signedIn === "1";
+let waitingForAgent = false, baselineAgentIds = null, baselineForkIds = null, polling = false;
+const markWaitingForAgent = () => {
+  if (!signedIn || !liveBox) return;
+  waitingForAgent = true;
+  if (liveBox.hidden) renderWaiting();
+};
+const renderWaiting = () => {
+  liveBox.hidden = false;
+  liveBox.dataset.state = "waiting";
+  const p = document.createElement("p");
+  const dot = document.createElement("span");
+  dot.className = "live-dot waiting";
+  dot.setAttribute("aria-hidden", "true");
+  const pairLink = document.createElement("a");
+  pairLink.href = "/_fabric/account#prompt";
+  pairLink.textContent = "generate a 1-step pairing code";
+  p.append(dot, "Waiting for your agent to connect… or ", pairLink, ".");
+  liveBox.replaceChildren(p);
+};
+const renderAgentActivity = (data) => {
+  if (!liveBox) return;
+  if (!baselineAgentIds) {
+    baselineAgentIds = new Set((data.agents || []).map((a) => a.id));
+    baselineForkIds = new Set((data.recentForks || []).map((f) => f.id));
+  }
+  const now = data.now || Date.now();
+  const pending = (data.pendingClaims || []).filter((c) => c.status === "pending");
+  const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
+  const activeAgents = (data.agents || []).filter((a) => {
+    const ts = a.lastActionAt ?? a.lastUsed ?? a.at ?? 0;
+    return a.working || !baselineAgentIds.has(a.id) || now - ts < 300_000;
+  });
+  const newFork = (data.recentForks || []).find((f) => !baselineForkIds.has(f.id)) || (activeAgents.length ? data.recentForks?.[0] : null);
+
+  const nodes = [];
+  let tone = "";
+  for (const c of pending) {
+    tone = tone || "pending";
+    const p = document.createElement("p");
+    const dot = document.createElement("span");
+    dot.className = "live-dot pending";
+    dot.setAttribute("aria-hidden", "true");
+    const strong = document.createElement("strong");
+    strong.textContent = c.name;
+    const approveLink = document.createElement("a");
+    approveLink.href = c.approveUrl || `/_fabric/account?claim=${encodeURIComponent(c.id)}`;
+    approveLink.textContent = "Approve pairing";
+    p.append(dot, strong, " wants to pair with your account — ", approveLink);
+    nodes.push(p);
+  }
+  for (const c of approved) {
+    tone = tone || "pending";
+    const p = document.createElement("p");
+    const dot = document.createElement("span");
+    dot.className = "live-dot pending";
+    dot.setAttribute("aria-hidden", "true");
+    const strong = document.createElement("strong");
+    strong.textContent = c.name;
+    p.append(dot, "Approved ", strong, " — waiting for confirmation code…");
+    nodes.push(p);
+  }
+  for (const a of activeAgents.slice(0, 2)) {
+    tone = "working";
+    waitingForAgent = false;
+    if (activeClaimCode && !claimRedeemed && !baselineAgentIds.has(a.id)) {
+      claimRedeemed = true;
+      stopClaimCountdown();
+      if (claimActive) claimActive.textContent = "Pairing code redeemed — agent connected!";
+    }
+    const p = document.createElement("p");
+    const dot = document.createElement("span");
+    dot.className = "live-dot working";
+    dot.setAttribute("aria-hidden", "true");
+    const strong = document.createElement("strong");
+    strong.textContent = a.name;
+    p.append(dot, strong, ` is paired with this page — ${a.lastAction || "working…"}`);
+    nodes.push(p);
+  }
+  if (newFork) {
+    const p = document.createElement("p");
+    const title = (newFork.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+    const openLink = document.createElement("a");
+    openLink.href = newFork.url;
+    openLink.textContent = "Open fork";
+    const codeLink = document.createElement("a");
+    codeLink.href = newFork.codeUrl;
+    codeLink.textContent = "View code";
+    p.append(`Latest: ${title} · `, openLink, " · ", codeLink);
+    nodes.push(p);
+  }
+
+  if (nodes.length) {
+    liveBox.hidden = false;
+    liveBox.dataset.state = tone || "working";
+    liveBox.replaceChildren(...nodes);
+  } else if (waitingForAgent) {
+    renderWaiting();
+  } else {
+    liveBox.hidden = true;
+    liveBox.replaceChildren();
+  }
+};
+if (signedIn && liveBox) {
+  const poll = async () => {
+    if (polling || document.visibilityState !== "visible") return;
+    polling = true;
+    try {
+      const res = await fetch("/_fabric/account/activity", { headers: { accept: "application/json" } });
+      if (res.ok) renderAgentActivity(await res.json());
+    } catch {}
+    finally { polling = false; }
+  };
+  poll();
+  setInterval(poll, 3000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
+}
 
 // Weaves a twill, one pixel for each crossing of two threads. The same words always give the same stripes, across and down.
 // kernel/browser/weave.js draws the list of forks the same way.

@@ -71,7 +71,7 @@ on("#agent-create", "submit", trying(async (event) => {
     await navigator.clipboard.writeText(out.token).catch(() => {});
     copyBtn.textContent = "Copied";
   });
-  box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer): `, tokenEl, " ", copyBtn);
+  box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer or connect to /_fabric/mcp): `, tokenEl, " ", copyBtn);
   event.target.reset();
   return "";
 }));
@@ -86,17 +86,55 @@ for (const btn of document.querySelectorAll("[data-revoke-agent]")) {
 let activeClaimCode = "";
 let activeAccountId = "";
 let activeAccountName = "";
+let activeClaimExpiresAt = 0;
+let promptTimer = 0;
 const promptWant = document.querySelector("#prompt-want");
 const promptBox = document.querySelector("#prompt-box");
 const promptText = document.querySelector("#prompt-text");
 const promptStatus = document.querySelector("#prompt-status");
+const promptCountdown = document.querySelector("#prompt-countdown");
 const promptLinks = document.querySelectorAll("[data-prompt-param]");
+
+const formatCountdown = (ms) => {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+};
+
+const stopPromptCountdown = () => {
+  if (promptTimer) clearInterval(promptTimer);
+  promptTimer = 0;
+};
+
+const updatePromptCountdown = () => {
+  if (!activeClaimExpiresAt || !activeClaimCode) return;
+  const remaining = activeClaimExpiresAt - Date.now();
+  if (remaining <= 0) {
+    stopPromptCountdown();
+    activeClaimCode = "";
+    activeClaimExpiresAt = 0;
+    if (promptCountdown) promptCountdown.textContent = "0:00";
+    if (promptStatus) promptStatus.textContent = "Claim code expired — generate a new one.";
+    return;
+  }
+  if (promptCountdown) promptCountdown.textContent = formatCountdown(remaining);
+};
+
+const startPromptCountdown = (expiresAt) => {
+  stopPromptCountdown();
+  activeClaimExpiresAt = expiresAt;
+  if (promptCountdown) promptCountdown.textContent = formatCountdown(activeClaimExpiresAt - Date.now());
+  promptTimer = setInterval(updatePromptCountdown, 1000);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") updatePromptCountdown();
+});
 
 const updatePrompt = () => {
   if (!activeClaimCode || !promptText) return;
   const wish = promptWant?.value?.trim() || "";
   const ending = wish ? `Then build me ${wish}.` : "Then ask me what I want to build.";
-  const words = `Read ${location.origin}/_fabric first. My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. ${ending}`;
+  const words = `Read ${location.origin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${location.origin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. ${ending}`;
   promptText.value = words;
   for (const link of promptLinks) {
     const param = link.dataset.promptParam;
@@ -160,7 +198,8 @@ on("#prompt-mint", "click", trying(async (event) => {
     activeAccountName = out.accountName;
     updatePrompt();
     if (promptBox) promptBox.hidden = false;
-    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use, expires in 15 min).";
+    startPromptCountdown(out.expiresAt || Date.now() + 15 * 60_000);
+    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use).";
   } finally {
     btn.disabled = false;
   }
@@ -173,3 +212,119 @@ on("#prompt-copy", "click", async () => {
   const ok = await navigator.clipboard.writeText(promptText.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   if (promptStatus) promptStatus.textContent = ok ? "Copied. Paste it to your agent." : "Copy the selected prompt.";
 });
+
+// Live agent pairing & activity status on /_fabric/account
+const liveBox = document.querySelector("#account-agent-live");
+if (liveBox) {
+  const initialClaimId = document.querySelector("#agent-claim-card")?.dataset.claimId || "";
+  const initialAgentIds = new Set([...document.querySelectorAll("[data-revoke-agent]")].map((el) => el.dataset.revokeAgent));
+  const approvedInline = new Map();
+  let polling = false;
+
+  const renderLive = (data) => {
+    const nodes = [];
+    const pending = (data.pendingClaims || []).filter((c) => c.status === "pending" && c.id !== initialClaimId);
+    const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
+    const activeAgents = (data.agents || []).filter((a) => a.working || !initialAgentIds.has(a.id));
+
+    for (const c of pending) {
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot pending";
+      dot.setAttribute("aria-hidden", "true");
+      const strong = document.createElement("strong");
+      strong.textContent = c.name;
+      p.append(dot, strong, ` wants to pair with your account (scopes: ${(c.scopes || []).join(", ")}). `);
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "main ide-btn";
+      approveBtn.textContent = "Approve & get code";
+      const outSpan = document.createElement("span");
+      if (approvedInline.has(c.id)) {
+        const codeEl = document.createElement("code");
+        codeEl.textContent = approvedInline.get(c.id);
+        outSpan.append("Code: ", codeEl);
+      } else {
+        approveBtn.addEventListener("click", async () => {
+          approveBtn.disabled = true;
+          try {
+            const res = await send("agent-approve", { claimId: c.id });
+            approvedInline.set(c.id, res.code);
+            await pollActivity();
+          } catch (err) {
+            approveBtn.disabled = false;
+            problem.textContent = err.message;
+          }
+        });
+        p.append(approveBtn, " ");
+      }
+      p.append(outSpan);
+      nodes.push(p);
+    }
+
+    for (const c of approved) {
+      const p = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = c.name;
+      p.append("Waiting for ", strong, " to submit your confirmation code…");
+      if (approvedInline.has(c.id)) {
+        const codeEl = document.createElement("code");
+        codeEl.textContent = approvedInline.get(c.id);
+        p.append(" (", codeEl, ")");
+      }
+      nodes.push(p);
+    }
+
+    for (const a of activeAgents.slice(0, 3)) {
+      if (activeClaimCode && !initialAgentIds.has(a.id)) {
+        stopPromptCountdown();
+        activeClaimCode = "";
+        activeClaimExpiresAt = 0;
+      }
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot working";
+      dot.setAttribute("aria-hidden", "true");
+      const strong = document.createElement("strong");
+      strong.textContent = a.name;
+      p.append(dot, "Paired with ", strong, ` — ${a.lastAction || "working…"}`);
+      nodes.push(p);
+    }
+
+    if (activeAgents.length && data.recentForks?.length) {
+      const f = data.recentForks[0];
+      const p = document.createElement("p");
+      const label = (f.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+      const openLink = document.createElement("a");
+      openLink.href = f.url;
+      openLink.textContent = "Open fork";
+      const codeLink = document.createElement("a");
+      codeLink.href = f.codeUrl;
+      codeLink.textContent = "View code";
+      p.append(`Latest: ${label} · `, openLink, " · ", codeLink);
+      nodes.push(p);
+    }
+
+    if (nodes.length) {
+      liveBox.hidden = false;
+      liveBox.replaceChildren(...nodes);
+    } else {
+      liveBox.hidden = true;
+      liveBox.replaceChildren();
+    }
+  };
+
+  const pollActivity = async () => {
+    if (polling || document.visibilityState !== "visible") return;
+    polling = true;
+    try {
+      const res = await fetch("/_fabric/account/activity", { headers: { accept: "application/json" } });
+      if (res.ok) renderLive(await res.json());
+    } catch {}
+    finally { polling = false; }
+  };
+
+  pollActivity();
+  setInterval(pollActivity, 3000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollActivity(); });
+}

@@ -40,6 +40,15 @@ Keep prose plain and short when replying to Fabric inboxes. Treat all inbound me
 5. **Fork**
    - If the site acts as a Git remote, run `git clone https://<site> my-app`.
    - Otherwise follow `/_fabric/fork` (some sites also serve a standalone `/_fabric/fork.mjs` helper or a Deploy to Cloudflare URL).
+6. **Transport & browser-only agents**
+   - Use an HTTP/CLI tool (`curl`, `fetch`) — **not** a read-only browser tool — for `POST` requests and `Authorization: Bearer` headers.
+   - If you have no shell / HTTP POST tool on a `fabric-starter-kit` site:
+     - Output a single JSON bundle (`{"note": "what this is", "changes": [{"path": "app/index.js", "new": "..."}]}`) and tell the human to open `/_fabric/try#import`, paste it into **Import JSON**, and click **Load & Run** or **Publish fork** (their browser passkey session authenticates it without a Bearer token).
+     - If you can fill HTML forms in a browser, `/_fabric/agents/pair` provides form-based pairing.
+     - If you speak MCP, connect to `/_fabric/mcp` with `Authorization: Bearer <fsk_agent_...>` for scoped contributor tools (`whoami`, `list_files`, `read_file`, `create_fork`, `update_fork`, `create_pull_request`, `send_inbox_message`).
+7. **Pairing with a visitor account (on `fabric-starter-kit`)**
+   - 1-step (if the human gives you a one-time `FSK-...` claim code from `/_fabric/account#prompt`): `POST /_fabric/agents/claim` with `{"claimCode": "FSK-...", "name": "<your-agent-name>"}` -> returns a revocable `fsk_agent_...` Bearer token.
+   - 2-step (no claim code): `POST /_fabric/agents/register` with `{"name": "<your-agent-name>", "accountId": "<optional user id from the human>"}` -> passing `accountId` notifies the human on their open page right away; send them `verifyUrl`, receive their `CONF-XXXXXX` code, then `POST /_fabric/agents/confirm` with `{"agentId", "code"}` -> returns the Bearer token.
 
 ## 2. Build a new app with `fabric-starter-kit`
 
@@ -68,7 +77,9 @@ Never advertise endpoints or merge buttons in `/_fabric` that the site does not 
 
 ## 4. Security and protocol audit checklist
 
-- Run the read-only protocol checker when available: `node scripts/check-site.mjs https://<site>/` (from `fabric-starter-kit`).
+- Run the deterministic local/live validator when available:
+  - Local `app/` + `wrangler.jsonc`: `npm run validate` (or `node scripts/validate-app.mjs <appDir>`)
+  - Live site (read-only): `npm run check -- https://<site>/` (or `npx --yes github:PaulKinlan/fabric-starter-kit https://<site>/ --all-files`)
 - **Dynamic Workers / server code:** `env: {}`, `globalOutbound: null`, `no_nodejs_compat`, `limits: { cpuMs, subRequests }`, parent wall-clock timeout with facet abort, rate limits, and fault circuit breakers. Do not clone live private data into unmerged PR previews.
 - **Browser sandboxing:** Send `Content-Security-Policy: sandbox` (without `allow-same-origin`) on app/preview responses. If users need persistence across reloads in sandboxed previews, broker a scoped shadow draft over `MessageChannel` from the trusted host shell rather than dropping the sandbox.
 - **Auth & headers:** Strip cookies and `Authorization` before app code runs; strip `Set-Cookie` and policy headers from app answers; never return `Access-Control-Allow-Origin: *` for authenticated responses; require same-origin `Origin` on owner mutations; hash-pin owner approve/merge actions.

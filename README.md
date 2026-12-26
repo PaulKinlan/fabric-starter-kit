@@ -80,4 +80,15 @@ Every app has this from the start, and every fork that runs on the site. The own
 
 ## Check it
 
-`npm test` runs the whole site on an empty database. `npm run check -- https://example.com/` checks any site against the protocol, and only reads.
+Validate your local `app/` folder and `wrangler.jsonc` before deploying, or check any live Fabric site (read-only):
+
+```sh
+npm run validate                                        # local app/ + repo safety checks
+npm run validate:app -- examples/garden                 # validate any app folder
+npm run check -- https://example.com/                   # live site protocol & security checks
+npm run check -- https://example.com/ --all-files --json
+npx --yes github:PaulKinlan/fabric-starter-kit          # run via npx in any project
+npx --yes github:PaulKinlan/fabric-starter-kit https://example.com/
+```
+
+`npm test` runs the whole site on an empty database, including validator tests.

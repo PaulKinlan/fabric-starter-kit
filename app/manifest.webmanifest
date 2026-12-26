@@ -1,0 +1,17 @@
+{
+  "name": "Fabric Starter Kit",
+  "short_name": "Fabric",
+  "description": "A blank Fabric page you can send your coding agent to fill, fork in your browser, or clone with Git.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#eef1f6",
+  "theme_color": "#2f3f9e",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

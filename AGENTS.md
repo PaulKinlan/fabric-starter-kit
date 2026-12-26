@@ -33,7 +33,7 @@ Never let both write the same file. If a deploy also wrote `app/`, it would sile
 
 ## Making an app for someone
 
-The person gave you a site's address and said what they want. Reading and trying need no account. Sending a fork or a pull request needs one when `starterKit.requireAccountToPublish` in the JSON of `/_fabric` is true, and the answer is 401 without it. Then act for the person's account, under "Agents of visitors", and start with that, since it needs them.
+The person gave you a site's address and said what they want. Reading and trying need no account. Sending a fork or a pull request needs one when `starterKit.requireAccountToPublish` in the JSON of `/_fabric` is true, and the answer is 401 without it. Then act for the person's account, under "Agents of visitors", and start with that, since it needs them. Use `curl` or another tool that can `POST`. A tool that only reads pages can't do this: see there too.
 
 1. Write the app as files in `app/`, under the rules below. `examples/garden/` is a small one.
 2. `POST /_fabric/forks` with the files. `/_fabric` has the exact form. You get `url`, which runs the app in the browser of whoever opens it, and `statusUrl`, which lets you replace the code. Give the person `url` early, and change the app while they look at it.
@@ -107,9 +107,11 @@ Anyone can make an account at `/_fabric/account`, with a name and a passkey. The
 **Agents of visitors.** An agent can act for someone's account without their passkey. It gets a key for forks, pull requests and the inbox, and what it sends shows that person's name and its own. There are two ways to pair:
 
 - The person makes a code that starts with `FSK-` on `/_fabric/account` and gives it to the agent. The agent sends `POST /_fabric/agents/claim` with `{"claimCode", "name"}`.
-- The agent sends `POST /_fabric/agents/register` with `{"name"}` and gives the person `verifyUrl`. They approve there, and tell the agent a code that starts with `CONF-`. The agent sends `POST /_fabric/agents/confirm` with `{"agentId", "code"}`.
+- The agent sends `POST /_fabric/agents/register` with `{"name", "accountId"}` and gives the person `verifyUrl`. `accountId` is optional: if the person gave you theirs, the request shows up on the page they have open. They approve there, and tell the agent a code that starts with `CONF-`. The agent sends `POST /_fabric/agents/confirm` with `{"agentId", "code"}`.
 
-Codes last for minutes and work once. The answer has `token`: send it as `Authorization: Bearer <token>`, and never put it in a file, a note or a page. `/_fabric/agents/whoami` says whom it acts for. The person can take it back on the account page. It isn't the key of an owner's agent, and never opens `/_fabric/admin`. `REQUIRE_ACCOUNT_TO_PUBLISH` in `wrangler.jsonc` says whether forks and pull requests need an account. The inbox never does, so that anyone can report a security problem.
+Codes last for minutes and work once. The answer has `token`: send it as `Authorization: Bearer <token>`, and never put it in a file, a note or a page. `/_fabric/agents/whoami` says whom it acts for. The same key opens MCP at `/_fabric/mcp`, with tools to read, fork, offer a change and write to the inbox. The person can take it back on the account page. It isn't the key of an owner's agent, and never opens `/_fabric/admin`. `REQUIRE_ACCOUNT_TO_PUBLISH` in `wrangler.jsonc` says whether forks and pull requests need an account. The inbox never does, so that anyone can report a security problem.
+
+**An agent that can only read pages** can still help. It writes one JSON object, `{"note", "changes": [{"path", "new"}]}`, and the person pastes it at `/_fabric/try#import`. There they run it, and send it with their own sign-in.
 
 **One passkey at two addresses.** A passkey belongs to the host name it was made on, for good. Before a site gets another address, put the first host name in `PASSKEY_HOME` and the new one in `ADDRESSES`, both in `wrangler.jsonc`. The first address then lists the others at `/.well-known/webauthn`, and browsers let them use its passkeys. Never change `PASSKEY_HOME` after that, and keep the first address answering. Chrome and Safari can do this. In January 2026 Firefox couldn't, so people who use it sign in at the first address. A copy of a site starts with both empty.
 
@@ -173,7 +175,8 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 | `kernel/mcp.ts` | the tools for the owner's agents |
 | `kernel/pages.ts`, `kernel/browser/` | the kernel's own pages. `fork.html` runs a fork in a browser |
 | `scripts/bundle-source.mjs` | copies the source into the Worker, before each deploy |
-| `scripts/check-site.mjs` | checks any site against the protocol |
+| `scripts/check-site.mjs`, `scripts/validate-app.mjs` | check any site against the protocol, and `app/` against its rules |
+| `skills/fabric/SKILL.md` | a short version for agents that work in other folders |
 
 `kernel/source.ts` and `worker-configuration.d.ts` are made by scripts. Don't edit them.
 
@@ -185,7 +188,7 @@ Before you write anything, ask the person three things. Do they have a Cloudflar
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
 3. Replace `app/` with what the person wants, under the rules above. Take away the files of the blank page. Keep a visible link to `/_fabric/try` or `/_fabric/fork`, and one to the protocol. Change `README.md`, so that it is about this site.
 4. Decide on `REQUIRE_ACCOUNT_TO_PUBLISH`. With `yes`, the owner sees who sent a change. With `no`, anyone's agent can send one at once.
-5. `npm run types && npm run typecheck && npm test`. The tests check the kernel with `examples/garden/`, and that your `app/` starts. They don't know what your app should do, so go through "Before you say that it works".
+5. `npm run types && npm run typecheck && npm run validate && npm test`. `validate` checks `app/` against the rules above. The tests check the kernel with `examples/garden/`, and that your `app/` starts. They don't know what your app should do, so go through "Before you say that it works".
 6. Commit. Ask the person before you deploy. `npx wrangler whoami` says which account it goes to, and `npx wrangler login` signs in. `npm run deploy`, then `npm run claim -- https://<site>/`. Give the person the link it prints, and nobody else. They open it and make their passkey.
 7. `npm run check -- https://<site>/`. Then send a pull request and a message by hand, and see that both reach the owner page.
 
@@ -238,7 +241,7 @@ For another platform, or to understand every part. Read the protocol page first:
 The live version is the newest row of `versions`, unless you stop before step 5: see there. Undo adds a row. It never takes one away.
 
 **Step 1. Readable.** Write a list of the files to publish, and store them as version 1. From then on, the list is the map of the live version, so a merge can add a file. Refuse paths with `..`, and names that start with a dot. Serve `/_fabric`, `/_fabric/source/<version>`, `/_fabric/source/<version>/<path>`, `/llms.txt` and the `Link` header.
-*Check:* the SHA-256 of every file you download is the one in the map. An HTML file arrives as `text/plain`. `.env` and `../` give 404. [`check-site.mjs`](https://raw.githubusercontent.com/PaulKinlan/fabric-starter-kit/main/scripts/check-site.mjs) needs only Node and tests this on any site.
+*Check:* the SHA-256 of every file you download is the one in the map. An HTML file arrives as `text/plain`. `.env` and `../` give 404. [`check-site.mjs`](https://raw.githubusercontent.com/PaulKinlan/fabric-starter-kit/main/scripts/check-site.mjs) needs only Node and tests this on any site. `npx --yes github:PaulKinlan/fabric-starter-kit https://<site>/` runs it too.
 
 **Step 2. The owner.** A page at `/_fabric/admin`, with a passkey and a setup code that works once, or a sign-in that the platform has. The sign-in form is what `/_fabric/admin` answers without a cookie, with status 401, and the requests that sign in need no cookie either. An owner who lost the passkey makes a new setup code on the server. The cookie is `HttpOnly`, `Secure`, `SameSite=Strict` and has `Path=/_fabric/admin`. Its forms need an `Origin` header that is this site.
 *Check:* without the cookie, nothing but the sign-in works, and everything else under it gives 401. A form from another origin gives 403. The setup code fails the second time.

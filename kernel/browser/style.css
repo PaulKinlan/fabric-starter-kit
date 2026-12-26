@@ -39,6 +39,19 @@ button.quiet, .button.quiet { min-height: 44px; padding: 8px 12px; border-color:
 .jump a { display: flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 6px 6px 6px 14px; white-space: nowrap; color: inherit; background: var(--panel); border-radius: 22px; text-decoration: none; }
 .jump b { min-width: 32px; box-sizing: border-box; padding: 4px 8px; text-align: center; font-size: .88rem; font-variant-numeric: tabular-nums; color: var(--faint); background: var(--cloth); border-radius: 16px; } .jump b.calls { color: #fff; background: #a8263a; }
 .panel { background: var(--panel); border-radius: 14px; padding: 20px; margin: 20px 0; scroll-margin-top: 72px; } .panel h2 { margin-top: 0; } .panel > :last-child { margin-bottom: 0; }
+.agent-live-panel { border: 1.5px solid color-mix(in srgb, var(--green) 45%, var(--line)); background: color-mix(in srgb, var(--green) 8%, var(--panel)); padding: 14px 18px; }
+.agent-live-panel p { margin: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.claim-countdown { font-variant-numeric: tabular-nums; font-weight: 600; }
+.live-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--green); }
+.live-dot.pending { background: var(--weld); }
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot { animation: live-pulse 1.8s ease-in-out infinite; }
+  @keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+}
+.import-panel { margin: 0 0 10px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.import-panel label { margin: 0 0 6px; font-size: 0.9rem; }
+.import-panel textarea { margin: 0; font: 13px/1.45 ui-monospace, "Cascadia Code", Menlo, monospace; min-height: 110px; background: var(--cloth); }
+.import-panel .actions { margin: 8px 0 0; }
 .none { color: var(--faint); }
 .list { list-style: none; padding: 0; margin: 12px 0; } .list li { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } .list li:last-child { border: 0; } .list li > span { display: block; }
 .list form { display: flex; align-items: center; gap: 14px; } .list form > div { flex: 1; min-width: 0; } .list form > div > span { display: block; } .list form button { flex: none; }
