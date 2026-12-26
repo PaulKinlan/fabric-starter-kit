@@ -1,6 +1,6 @@
 // The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
 import { METRICS, type Health, type ProblemGroup } from "./reports.ts";
-import type { Message, Pull, Version, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
+import type { AccountPasskeyInfo, Message, Pull, Version, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
 import type { Who } from "./sign-in.ts";
 
 export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
@@ -9,13 +9,13 @@ const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).re
 
 const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/fork", "Fork / Clone", "Fork this app"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
 
-export function page(title: string, body: string, options: { status?: number; script?: string; headers?: HeadersInit } = {}): Response {
+export function page(title: string, body: string, options: { status?: number; script?: string; connect?: string; headers?: HeadersInit } = {}): Response {
   const headers = new Headers(options.headers);
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
-  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("content-security-policy", `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${options.connect ? ` ${options.connect}` : ""}; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   return new Response(`<!doctype html>
 <html lang="en">
 <head>
@@ -60,8 +60,8 @@ export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes
 <ul class="list">${versions.map((version) => `<li>${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
 
 export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
-<p>Open any fork to try it or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Clone</a>. Strangers made these, so don't type anything private there.</p>
-<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/try#change=${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/changes/${escape(fork.id)}">its code</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
+<p>Open any fork fullscreen or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Clone</a>. Strangers made these, so don't type anything private there.</p>
+<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/run/${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/try#change=${encodeURIComponent(fork.id)}">edit</a> · <a href="/_fabric/changes/${escape(fork.id)}">code</a> · <a href="/_fabric/fork?from=${escape(fork.id)}">deploy</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
 
 const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
 
@@ -76,7 +76,7 @@ export const changePage = (pull: Pull & { diff: Record<string, string> }, origin
 <p>${state(pull)}. From ${escape(pull.by)}${pull.verified ? " (verified)" : " (unverified)"}, ${when(pull.at)}, for version ${pull.base}.</p>
 ${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
 ${rest(pull.note)}
-${pull.words ? "" : `<p class="actions"><a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Open this fork in your browser</a>${pull.running ? ` <a class="button" href="/_fabric/forks/${escape(pull.id)}/">Open the fork running here</a>` : ""}</p>
+${pull.words ? "" : `<p class="actions"><a class="button main" href="/_fabric/run/${escape(pull.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Fork &amp; edit in browser</a> <a class="button quiet" href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>${pull.running ? ` <a class="button quiet" href="/_fabric/forks/${escape(pull.id)}/">Open server fork</a>` : ""}</p>
 <p>Clone this fork with Git:</p><pre>git clone ${escape(origin)}/_fabric/git/forks/${escape(pull.id)}</pre>
 ${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
 ${diffs(pull.diff)}`);
@@ -166,7 +166,7 @@ ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
 };
 
-export const accountPage = (host: string, me: { id: string; name: string; passkeys: number } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
+export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
   const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [];
   const claimSignedIn = claim ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>` : "";
   const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
@@ -177,7 +177,11 @@ export const accountPage = (host: string, me: { id: string; name: string; passke
 ${claimSignedIn}
 ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your passkey stays in this browser, so agents can never sign in as you or touch owner settings. Without a code, your agent requests pairing and waits for you to click Approve and copy back a confirmation code (2 steps). Generate a one-time <code>FSK-…</code> code here to let it pair and publish scoped forks/PRs/inbox messages in 1 step. You can revoke it anytime below.</p>
 <label for="prompt-want">What do you want to make?</label>
-<input id="prompt-want" autocomplete="off" placeholder="a packing list my family can share">
+<div class="want-row">
+<textarea id="prompt-want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
+<button type="button" id="prompt-voice-btn" class="voice-btn" aria-pressed="false" aria-label="Dictate what you want to make" hidden><span class="voice-label">Speak</span></button>
+</div>
+<p id="prompt-voice-status" class="voice-status" role="status"></p>
 <p class="actions"><button id="prompt-mint" class="main" type="button">Generate one-time claim code &amp; prompt</button></p>
 <div id="prompt-box" hidden>
 <label for="prompt-text">Paste this to your agent</label>
@@ -185,11 +189,14 @@ ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your 
 <p class="actions"><button id="prompt-copy" class="main" type="button">Copy prompt</button> <span id="prompt-status" role="status"></span></p>
 <p class="actions" id="prompt-links"><a class="button" href="https://antigravity.google/" data-prompt-param="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a> <a class="button" href="https://chatgpt.com/" data-prompt-param="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a> <a class="button" href="https://claude.ai/new" data-prompt-param="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a> <a class="button" href="https://claude.ai/code" data-prompt-param="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a> <a class="button" href="https://gemini.google.com/app" data-prompt-param="" target="_blank" rel="noopener noreferrer">Gemini</a> <a class="button" href="https://www.perplexity.ai/search" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Perplexity</a></p>
 <p id="prompt-expiry">The <code>FSK-…</code> claim code is single-use and expires in <time id="prompt-countdown" class="claim-countdown">15:00</time>. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
-</div>`, "Skips the extra approval round-trip by giving your agent a single-use pairing code.")}
+</div>`, "Skips the extra approval round-trip by giving each agent a single-use pairing code. You can pair up to 20 agents at once.")}
 ${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
-<div id="agent-created" role="status"></div>`, "Agents you pair can submit forks, pull requests, and inbox messages verified as you via REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp). They cannot act as the site owner.")}
-${section("passkeys", "Passkeys", `<p><button id="another">Add a passkey</button></p>`, me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`)}
+<div id="agent-created" role="status"></div>`, "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp). They cannot act as the site owner.")}
+${section("passkeys", "Passkeys", `<p id="passkey-summary">${me.passkeys.length <= 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys.length} passkeys.`}</p>
+<ul class="list" id="passkey-list">${me.passkeys.map((pk, i) => `<li><div><strong>${escape(pk.label || `Passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code>${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-passkey="${escape(pk.id)}"${me.passkeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`).join("")}</ul>
+<label>Device name (optional)<input id="passkey-label" name="label" maxlength="48" autocomplete="off" placeholder="e.g. Phone or Work laptop"></label>
+<p><button id="another" type="button">Add a passkey</button></p>`)}
 ${section("data", "Your data", `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
 <form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`)}
 ${section("name", "Name", `<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>`)}
@@ -203,14 +210,14 @@ ${claimSignedOut}
 ${section("privacy", "Privacy", privacy)}`, { script: "account.js" });
 };
 
-export const signInPage = (access: boolean, { hasOwner, canSetUp }: { hasOwner: boolean; canSetUp: boolean }) => page("Owner", access
+export const signInPage = (access: boolean, { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean }) => page("Owner", access
   ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
   : `<h1>Owner</h1>
 ${hasOwner ? `<p><button id="sign-in" class="main">Sign in with a passkey</button></p>` : ""}
 ${canSetUp ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
 <label>Setup code<input name="code" type="password" required autocomplete="off"></label>
 ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" required maxlength="40" autocomplete="nickname"></label>`}
-<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
+<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : tooShort ? "<p>Your <code>SETUP_CODE</code> secret is shorter than 12 characters. Update it to at least 12 random characters in Cloudflare Workers Settings → Variables and Secrets, then refresh.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
 <p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js" });
 
 export const pairPage = (origin: string) => page("Pair an agent", `<h1>Pair an agent</h1>
@@ -228,10 +235,114 @@ ${section("claim", "Option 2: Redeem a one-time FSK-… claim code (1-step)", `<
 <button class="main">Claim Bearer token</button></form>
 <div id="pair-claim-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/claim</code>. The token also works with contributor MCP at <code>${escape(origin)}/_fabric/mcp</code>.`)}`, { script: "pair.js" });
 
+export const voicePage = (host: string) => {
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Voice input — ${escape(host)}</title>
+<link rel="icon" href="/_fabric/browser/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/_fabric/browser/style.css">
+<script type="module" src="/_fabric/browser/voice.js"></script>
+</head>
+<body class="voice-popup">
+<main>
+<h1>Voice input</h1>
+<p class="voice-sub">Dictating into <strong>${escape(host)}</strong>. Your words stream back in real time.</p>
+<p class="voice-state"><span id="voice-dot" class="live-dot voice-dot" aria-hidden="true"></span><span id="voice-live-status" role="status">Starting microphone…</span></p>
+<div class="voice-transcript" aria-live="polite"><span id="voice-final"></span><span id="voice-interim" class="voice-interim"></span></div>
+<div class="actions">
+<button type="button" id="voice-toggle" class="main">Start microphone</button>
+<button type="button" id="voice-done" class="quiet">Done</button>
+</div>
+</main>
+</body>
+</html>`, { headers });
+};
+
+export const forkPage = (origin: string, fromFork: Pull | null) => {
+  const gitUrl = fromFork ? `${origin}/_fabric/git/forks/${fromFork.id}.git` : origin;
+  const headerBlock = fromFork
+    ? `<h1>Deploy fork #${escape(shortId(fromFork.id))}</h1>
+<p>${title(fromFork.note)}</p>
+<p class="actions"><a class="button main" href="/_fabric/run/${escape(fromFork.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${escape(fromFork.id)}">Edit in browser</a> <a class="button quiet" href="/_fabric/forks/${escape(fromFork.id)}/_fabric">Its /_fabric</a></p>`
+    : `<h1>Fork or deploy this app</h1>
+<p>Every copy comes with the full Fabric kernel, so your deployed app stays editable, forkable, and agent-ready with its own <code>/_fabric</code>, inbox, PRs, accounts, and Git history.</p>`;
+  return page("Fork this app", `${headerBlock}
+${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account.</p>
+<div class="copy"><label for="gh-git-url">1. Import this Git URL into a new public GitHub repo</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
+<p id="gh-copy-status" role="status"></p>
+<form id="gh-watch-form"><label for="gh-repo">2. Enter your new GitHub repo (<code>owner/repo</code> or URL)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
+<label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Deploy to Cloudflare when import completes</label>
+<p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Deploy to Cloudflare</a></p></form>
+<p id="gh-status" role="status"></p>
+<div class="copy"><label for="gh-setup-code">3. One-time owner setup code (for Cloudflare's <code>SETUP_CODE</code> secret)</label><input id="gh-setup-code" readonly spellcheck="false"><button type="button" id="gh-setup-copy" class="main">Copy setup code</button></div>
+<p class="actions"><button type="button" id="gh-setup-regen" class="quiet">New code</button> <span id="gh-setup-status" role="status"></span></p>
+<p>Paste this into <code>SETUP_CODE</code> on Cloudflare — every other setting already uses safe defaults (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`)}
+<div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
+<h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
+cd my-app
+gh repo create my-app --public --source=. --push</pre>
+<h2>Direct Wrangler deploy</h2><pre>git clone ${escape(gitUrl)} my-app
+cd my-app
+npm install
+npx wrangler deploy --name my-app
+npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
+<h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
+<h2>With a coding agent</h2><pre>Read ${escape(origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>`, { script: "fork-deploy.js", connect: "https://api.github.com" });
+};
+
+export const runPage = (pull: Pull, origin: string) => {
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "same-origin");
+  headers.set("link", `</_fabric/forks/${pull.id}/_fabric>; rel="fabric"`);
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2f3f9e" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131a2b" media="(prefers-color-scheme: dark)">
+<title>${escape(pull.note.trim().split("\n")[0].slice(0, 120) || "Fabric fork")}</title>
+<link rel="icon" href="/_fabric/browser/favicon.svg" type="image/svg+xml">
+<link rel="fabric" href="${escape(origin)}/_fabric/forks/${escape(pull.id)}/_fabric">
+<link rel="stylesheet" href="/_fabric/browser/style.css">
+<script type="module" src="/_fabric/browser/run.js"></script>
+</head>
+<body class="run-mode">
+<main data-fork-id="${escape(pull.id)}">
+<iframe id="fork" title="${escape(pull.note.trim().split("\n")[0].slice(0, 120) || "Fabric fork")}" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/_fabric/browser/fork.html"></iframe>
+<aside id="run-bar" class="run-pill collapsed" aria-label="Fork controls">
+<button type="button" id="run-pill-toggle" class="run-pill-toggle" aria-expanded="false">Fabric</button>
+<span class="run-pill-links">
+<span id="run-saved" class="run-saved" role="status"></span>
+<a href="/_fabric/try#change=${escape(pull.id)}">Edit / Fork</a>
+<a href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>
+<a href="/_fabric/forks/${escape(pull.id)}/_fabric">/_fabric</a>
+<button type="button" id="run-reset" class="run-reset">Reset data</button>
+</span>
+</aside>
+</main>
+</body>
+</html>`, { headers });
+};
+
 export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>
 <div class="actions"><button id="import-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="import-panel">Import JSON</button></div>
-<div class="actions" id="visiting" hidden><button id="edit-it" class="main" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
+<div class="actions" id="visiting" hidden><a class="button quiet" id="open-fullscreen" href="/_fabric/forks" hidden>Open fullscreen</a> <button id="edit-it" class="main" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
 </div>
 <section id="import-panel" class="import-panel" hidden>
 <label for="import-json">Paste an agent JSON bundle (<code>{"note", "changes"}</code> or <code>{"app/index.js": "..."}</code>)</label>
@@ -254,7 +365,7 @@ export const tryPage = () => page("Try a change", `<div class="try-head">
 </div>
 </form>
 <section class="ide-pane ide-preview" aria-label="Live preview">
-<div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button></div></div>
-<iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms" src="/_fabric/browser/fork.html"></iframe>
+<div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button><button id="fullscreen-preview" class="ide-btn quiet" type="button" aria-pressed="false">Fullscreen</button></div></div>
+<iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/_fabric/browser/fork.html"></iframe>
 </section>
 </div>`, { script: "try.js" });

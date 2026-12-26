@@ -23,7 +23,7 @@
   "cloudflare": {
     "bindings": {
       "SETUP_CODE": {
-        "description": "Any long, random text. You type it once at /_fabric/admin to create your owner sign-in."
+        "description": "One-time owner setup passphrase (at least 12 characters). Paste any random string here (or copy the generated code from /_fabric/fork), then enter it once at /_fabric/admin after deploy to create your owner passkey."
       }
     }
   },

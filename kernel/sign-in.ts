@@ -58,7 +58,8 @@ export async function usedOwnerPasskey(store: Store, credentialId: string, count
 export async function signInState(env: Env, store: Store) {
   const owner = await get<Owner>(store, "owner"), used = await get<string>(store, "used-code");
   const fresh = Boolean(env.SETUP_CODE && env.SETUP_CODE.length >= 12 && (await sha256(env.SETUP_CODE)) !== used);
-  return { hasOwner: Boolean(owner), canSetUp: fresh };
+  const tooShort = Boolean(!owner && env.SETUP_CODE && env.SETUP_CODE.length > 0 && env.SETUP_CODE.length < 12);
+  return { hasOwner: Boolean(owner), canSetUp: fresh, tooShort };
 }
 
 // Agents' keys are shown once, and only their hashes are kept.

@@ -242,6 +242,52 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(!tryHtml.includes('<select name="path">'), "/_fabric/try replaces select dropdown with file list");
   const changeHtml = await (await get(`/_fabric/changes/${made.id}`)).text();
   assert.ok(changeHtml.includes(`git clone ${site}/_fabric/git/forks/${made.id}`), "change page shows fork git clone command");
+  assert.ok(changeHtml.includes(`/_fabric/run/${made.id}`), "change page links to fullscreen runner");
+
+  // Fullscreen runner, per-fork /_fabric, and fork deploy page.
+  const runRes = await get(`/_fabric/run/${made.id}`);
+  assert.equal(runRes.status, 200);
+  assert.equal(runRes.headers.get("link"), `</_fabric/forks/${made.id}/_fabric>; rel="fabric"`);
+  const runHtml = await runRes.text();
+  assert.ok(runHtml.includes("/_fabric/browser/run.js"));
+  assert.ok(runHtml.includes("allow-popups-to-escape-sandbox"));
+  const forkFabJson = await (await get(`/_fabric/forks/${made.id}/_fabric`, { accept: "application/json" })).json();
+  assert.equal(forkFabJson.starterKit.forkId, made.id);
+  assert.equal(forkFabJson.source, `/_fabric/forks/${made.id}/_fabric/source`);
+  const forkFabText = await (await get(`/_fabric/forks/${made.id}/_fabric`)).text();
+  assert.match(forkFabText, /git clone /);
+  const forkManifest = await (await get(forkFabJson.source)).json();
+  const forkIndexRes = await get(`${forkFabJson.source}/app/index.js`);
+  const forkIndexBytes = Buffer.from(await forkIndexRes.arrayBuffer());
+  assert.equal(sha(forkIndexBytes).toString("hex"), forkManifest["app/index.js"]);
+  assert.match(forkIndexRes.headers.get("content-type"), /text\/plain/);
+  assert.equal(forkIndexRes.headers.get("x-content-type-options"), "nosniff");
+  const forkDeployRes = await get(`/_fabric/fork?from=${made.id}`);
+  assert.equal(forkDeployRes.status, 200);
+  assert.match(forkDeployRes.headers.get("content-security-policy") ?? "", /connect-src 'self' https:\/\/api\.github\.com/);
+  const forkDeployHtml = await forkDeployRes.text();
+  assert.ok(forkDeployHtml.includes('id="gh-import-open"'));
+  assert.ok(forkDeployHtml.includes('id="gh-repo"'));
+  assert.ok(forkDeployHtml.includes('id="gh-watch"'));
+  assert.ok(forkDeployHtml.includes('id="gh-setup-code"'));
+  assert.ok(forkDeployHtml.includes('id="gh-setup-copy"'));
+  assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
+  assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
+  assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
+  const repoWrangler = readFileSync("wrangler.jsonc", "utf8");
+  assert.doesNotMatch(repoWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "wrangler.jsonc omits PASSKEY_HOME and ADDRESSES from active vars");
+  const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");
+  assert.equal(smartRefsRes.status, 200);
+  assert.match(smartRefsRes.headers.get("content-type") ?? "", /application\/x-git-upload-pack-advertisement/);
+  assert.ok((await smartRefsRes.text()).startsWith("001e# service=git-upload-pack\n0000"));
+  const forkSmartRefs = await get(`/_fabric/git/forks/${made.id}.git/info/refs?service=git-upload-pack`);
+  assert.equal(forkSmartRefs.status, 200);
+  assert.match(forkSmartRefs.headers.get("content-type") ?? "", /application\/x-git-upload-pack-advertisement/);
+  const smartForkCloneDir = join(folder, "fork-clone-smart");
+  execFileSync("git", ["clone", "-q", `${site}/_fabric/git/forks/${made.id}.git`, smartForkCloneDir]);
+  execFileSync("git", ["-C", smartForkCloneDir, "fsck", "--strict"], { stdio: "pipe" });
+  const clonedWrangler = readFileSync(join(smartForkCloneDir, "wrangler.jsonc"), "utf8");
+  assert.doesNotMatch(clonedWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "cloned fork wrangler.jsonc omits PASSKEY_HOME and ADDRESSES");
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
   assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));
@@ -256,7 +302,16 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   const frontHtml = await (await get("/")).text();
   for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
-  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\""]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
+  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\"", '<textarea id="want"', 'id="voice-btn"', "data-site="]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
+  const voicePageRes = await get("/_fabric/voice");
+  assert.equal(voicePageRes.status, 200);
+  assert.match(voicePageRes.headers.get("content-type"), /text\/html/);
+  assert.doesNotMatch(voicePageRes.headers.get("content-security-policy") ?? "", /\bsandbox\b/);
+  assert.match(voicePageRes.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  assert.ok((await voicePageRes.text()).includes("/_fabric/browser/voice.js"));
+  const voiceJsRes = await get("/_fabric/browser/voice.js");
+  assert.equal(voiceJsRes.status, 200);
+  assert.match(voiceJsRes.headers.get("content-type"), /javascript/);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
   const appFavicon = await get("/favicon.svg");
   assert.equal(appFavicon.status, 200);
@@ -388,6 +443,25 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
   assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
   assert.match(acctHtml, /id="prompt-mint"/);
+  assert.match(acctHtml, /<textarea id="prompt-want"/);
+  assert.match(acctHtml, /id="prompt-voice-btn"/);
+  assert.match(acctHtml, /id="passkey-list"/);
+
+  // Removing the only passkey is refused; adding a second lists both and allows removing one.
+  const firstPkId = /data-remove-passkey="([^"]+)"/.exec(acctHtml)?.[1];
+  assert.ok(firstPkId, "passkey list renders passkey ID");
+  assert.equal((await accountPost("passkey-remove", { passkeyId: firstPkId }, { cookie: account })).status, 409);
+  const backupKey = makePasskey();
+  const addOpts = await (await accountPost("new-options", { label: "Backup YubiKey" }, { cookie: account })).json();
+  const addRes = await (await accountPost("new", { id: addOpts.id, response: backupKey.created(addOpts.options.challenge) }, { cookie: account })).json();
+  assert.equal(addRes.passkey.label, "Backup YubiKey");
+  const acctHtmlTwo = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.ok(acctHtmlTwo.includes("Backup YubiKey"), "passkey list shows newly added label");
+  assert.ok(acctHtmlTwo.includes("You have 2 passkeys."), "passkey summary updates to 2 passkeys");
+  assert.equal((await accountPost("passkey-remove", { passkeyId: addRes.passkey.id }, { cookie: account })).status, 200);
+  const acctHtmlAfter = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.ok(!acctHtmlAfter.includes("Backup YubiKey"), "removed passkey disappears from list");
+  assert.ok(acctHtmlAfter.includes(firstPkId), "original passkey remains");
   assert.ok(acctHtml.includes('href="https://antigravity.google/"'), "account page includes Antigravity launcher");
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(acctHtml.includes(`data-protocol="${proto}"`), proto);
 
@@ -469,6 +543,7 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
   const tryHtml = await (await get("/_fabric/try")).text();
   assert.match(tryHtml, /id="import-panel"/);
   assert.match(tryHtml, /value="fork">Publish fork</);
+  assert.match(tryHtml, /id="fullscreen-preview"/);
 
   // Sandboxed Origin: null rejects cookie-only auth on /_fabric/account/activity.
   assert.equal((await get("/_fabric/account/activity", { origin: "null", cookie: account })).status, 401);
@@ -508,13 +583,53 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
   assert.match(created.id, UUID_RE);
   assert.equal(created.verified, true);
 
-  // Activity feed reflects the MCP fork action and recentForks entry.
+  // Activity feed reflects liveVersion, the MCP fork action, and recentForks revision (updated on fork edit).
   const afterAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.equal(afterAct.liveVersion, await live());
   assert.ok(afterAct.agents.some((a) => a.id === confirmed.agentId && a.lastAction === "Published a fork"));
-  assert.ok(afterAct.recentForks.some((f) => f.id === created.id && f.url === `/_fabric/try#change=${created.id}`));
+  const mcpForkEntry = afterAct.recentForks.find((f) => f.id === created.id && f.url === `/_fabric/try#change=${created.id}`);
+  assert.ok(mcpForkEntry);
+  assert.match(mcpForkEntry.revision, /^[0-9a-f]{64}$/);
+  await post(new URL(created.statusUrl).pathname, { note: "MCP fork v2", base: await live(), changes: heading("Anyone can plant", "MCP plant v2") }, { authorization: `Bearer ${confirmed.token}`, "content-type": "application/json" });
+  const afterEditAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  const updatedEntry = afterEditAct.recentForks.find((f) => f.id === created.id);
+  assert.ok(updatedEntry && updatedEntry.revision !== mcpForkEntry.revision);
 
   // Clean up paired agent token.
   assert.equal((await accountPost("agent-revoke", { agentId: confirmed.agentId }, { cookie: account })).status, 200);
+});
+
+test("an account can pair and use multiple agents simultaneously and revoke them independently", async () => {
+  const mintA = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  const mintB = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  assert.match(mintA.claimId, UUID_RE);
+  assert.match(mintB.claimId, UUID_RE);
+  assert.notEqual(mintA.claimId, mintB.claimId);
+
+  const act0 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act0.issuedClaims.some((c) => c.id === mintA.claimId && c.status === "human_issued"));
+  assert.ok(act0.issuedClaims.some((c) => c.id === mintB.claimId && c.status === "human_issued"));
+
+  const alpha = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintA.claimCode, name: "agent-alpha" }), { "content-type": "application/json" })).json();
+  const act1 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act1.issuedClaims.some((c) => c.id === mintA.claimId && c.status === "claimed" && c.agentName === "agent-alpha"));
+  assert.ok(act1.issuedClaims.some((c) => c.id === mintB.claimId && c.status === "human_issued"));
+
+  const beta = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintB.claimCode, name: "agent-beta" }), { "content-type": "application/json" })).json();
+  const act2 = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(act2.agents.some((a) => a.id === alpha.agentId && a.name === "agent-alpha"));
+  assert.ok(act2.agents.some((a) => a.id === beta.agentId && a.name === "agent-beta"));
+
+  const forkA = await (await post("/_fabric/forks", JSON.stringify({ note: "Alpha fork", base: await live(), changes: heading("Anyone can plant", "Alpha plant") }), { authorization: `Bearer ${alpha.token}`, "content-type": "application/json" })).json();
+  const forkB = await (await post("/_fabric/forks", JSON.stringify({ note: "Beta fork", base: await live(), changes: heading("Anyone can plant", "Beta plant") }), { authorization: `Bearer ${beta.token}`, "content-type": "application/json" })).json();
+  assert.equal((await pull(forkA.id)).agentName, "agent-alpha");
+  assert.equal((await pull(forkB.id)).agentName, "agent-beta");
+
+  // Revoking one agent leaves the other active.
+  assert.equal((await accountPost("agent-revoke", { agentId: alpha.agentId }, { cookie: account })).status, 200);
+  assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${alpha.token}` })).status, 401);
+  assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${beta.token}` })).status, 200);
+  assert.equal((await accountPost("agent-revoke", { agentId: beta.agentId }, { cookie: account })).status, 200);
 });
 
 test("deterministic checkSite passes against the live starter site", async () => {
@@ -626,11 +741,11 @@ test("a key that was taken back and a session that ended don't work", async () =
   assert.equal((await get("/_fabric/admin", { cookie })).status, 401);
 });
 
-test("REQUIRE_ACCOUNT_TO_PUBLISH=yes gates anonymous forks/PRs while keeping reads and inbox open", async () => {
+test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs while keeping reads and inbox open", async () => {
   const gatedPort = 25_000 + Math.floor(Math.random() * 15_000);
   const gatedSite = `http://localhost:${gatedPort}`;
   const gatedDir = mkdtempSync(join(tmpdir(), "fabric-gated-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:yes", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
   try {
     let up = false;
     for (let i = 0; i < 60; i++) {

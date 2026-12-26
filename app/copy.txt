@@ -1,9 +1,10 @@
 // Puts what someone wants into the words for their agent, and copies them.
 const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
+const mainEl = document.querySelector("main"), siteOrigin = mainEl?.dataset.site || new URL(location.href).origin;
 const links = document.querySelectorAll("[data-words]");
-let activeClaimCode = "", activeAccountId = "", activeAccountName = "";
+let activeClaimCode = "", activeClaimId = "", activeAccountId = "", activeAccountName = "";
 const basePrompt = () => activeClaimCode
-  ? `Read ${location.origin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${location.origin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. Then build me …`
+  ? `Read ${siteOrigin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${siteOrigin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${siteOrigin}/_fabric/agents/claim to get a Bearer token. Then build me …`
   : start;
 // Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
 // Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
@@ -41,8 +42,119 @@ const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
   }, 1200);
   window.location.assign(protoUrl);
 };
-want.addEventListener("input", () => { fill(); said.textContent = ""; weave(want.value.trim()); });
+const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+const syncWantSize = () => {
+  if (supportsFieldSizing || !want) return;
+  want.style.height = "auto";
+  want.style.height = `${Math.min(want.scrollHeight, 320)}px`;
+};
+want.addEventListener("input", () => { syncWantSize(); fill(); said.textContent = ""; weave(want.value.trim()); });
+syncWantSize();
 fill();
+
+// Real-time Web Speech API voice input. Uses direct recognition when not sandboxed; opens /_fabric/voice popup when sandboxed.
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const voiceBtn = document.querySelector("#voice-btn");
+const voiceLabel = voiceBtn?.querySelector(".voice-label");
+const voiceStatus = document.querySelector("#voice-status");
+const wantWrap = document.querySelector(".want-wrap");
+let voiceActive = false, voiceRec = null, voicePopup = null, voicePrefix = "", voiceClosePoll = 0;
+
+const setVoiceUI = (active, statusText = "") => {
+  voiceActive = active;
+  voiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
+  voiceBtn?.classList.toggle("listening", active);
+  wantWrap?.classList.toggle("listening", active);
+  if (voiceLabel) voiceLabel.textContent = active ? "Stop" : "Speak";
+  if (voiceStatus) voiceStatus.textContent = statusText;
+};
+
+const applyVoiceTranscript = (finalText, interimText) => {
+  want.value = `${voicePrefix}${finalText}${interimText}`.trimStart();
+  syncWantSize();
+  fill();
+  said.textContent = "";
+  weave(want.value.trim());
+};
+
+const stopVoice = () => {
+  if (voiceClosePoll) { clearInterval(voiceClosePoll); voiceClosePoll = 0; }
+  if (voiceRec) { try { voiceRec.stop(); } catch {} voiceRec = null; }
+  if (voicePopup && !voicePopup.closed) {
+    try { voicePopup.postMessage({ type: "fabric-voice-stop" }, siteOrigin); } catch {}
+    try { voicePopup.close(); } catch {}
+  }
+  voicePopup = null;
+  setVoiceUI(false, "");
+};
+
+if (voiceBtn && SpeechRec) {
+  voiceBtn.hidden = false;
+  addEventListener("message", (event) => {
+    if (!voicePopup || event.source !== voicePopup || event.origin !== siteOrigin) return;
+    const msg = event.data;
+    if (!msg || msg.type !== "fabric-voice") return;
+    if (msg.state === "listening") setVoiceUI(true, "Listening… speak now.");
+    else if (msg.state === "result") {
+      applyVoiceTranscript(msg.finalText || "", msg.interimText || "");
+      setVoiceUI(true, msg.interimText ? `Hearing: “${msg.interimText.trim()}”` : "Listening…");
+    } else if (msg.state === "error") {
+      setVoiceUI(false, msg.error || "Voice input stopped.");
+    } else if (msg.state === "ended") {
+      if (msg.finalText) applyVoiceTranscript(msg.finalText, "");
+      if (voiceClosePoll) { clearInterval(voiceClosePoll); voiceClosePoll = 0; }
+      voicePopup = null;
+      setVoiceUI(false, "");
+    }
+  });
+
+  voiceBtn.addEventListener("click", () => {
+    if (voiceActive) return stopVoice();
+    const existing = want.value.trimEnd();
+    voicePrefix = existing ? `${existing} ` : "";
+    if (window.origin === "null") {
+      voicePopup = window.open(`${siteOrigin}/_fabric/voice`, "fabric-voice", "popup,width=420,height=280");
+      if (!voicePopup) {
+        return setVoiceUI(false, "Pop-up blocked. Allow pop-ups to dictate, or open Your account.");
+      }
+      setVoiceUI(true, "Starting microphone in voice window…");
+      voiceClosePoll = setInterval(() => {
+        if (!voicePopup || voicePopup.closed) {
+          clearInterval(voiceClosePoll);
+          voiceClosePoll = 0;
+          voicePopup = null;
+          setVoiceUI(false, "");
+        }
+      }, 500);
+      return;
+    }
+    voiceRec = new SpeechRec();
+    voiceRec.continuous = true;
+    voiceRec.interimResults = true;
+    voiceRec.lang = navigator.language || "en-US";
+    voiceRec.onstart = () => setVoiceUI(true, "Listening… speak now.");
+    voiceRec.onresult = (event) => {
+      let finalText = "", interimText = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const t = res[0]?.transcript ?? "";
+        if (res.isFinal) finalText += t;
+        else interimText += t;
+      }
+      applyVoiceTranscript(finalText, interimText);
+      setVoiceUI(true, interimText ? `Hearing: “${interimText.trim()}”` : "Listening…");
+    };
+    voiceRec.onerror = (event) => {
+      if (event.error === "no-speech") return;
+      setVoiceUI(false, event.error === "not-allowed" ? "Microphone permission was blocked." : `Voice error: ${event.error}`);
+    };
+    voiceRec.onend = () => {
+      voiceRec = null;
+      setVoiceUI(false, "");
+    };
+    try { voiceRec.start(); } catch (err) { setVoiceUI(false, err?.message || "Could not start microphone."); }
+  });
+}
 // Copies as well, in case the words get lost at a sign-in. At once, because the new tab or app takes the focus that navigator.clipboard needs.
 for (const link of links) link.addEventListener("click", (event) => {
   words.select();
@@ -149,6 +261,7 @@ const updateClaimCountdown = () => {
   if (remaining <= 0) {
     stopClaimCountdown();
     activeClaimCode = "";
+    activeClaimId = "";
     activeClaimExpiresAt = 0;
     claimRedeemed = false;
     fill();
@@ -193,6 +306,7 @@ mintBtn?.addEventListener("click", async () => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Could not generate claim code");
     activeClaimCode = data.claimCode;
+    activeClaimId = data.claimId || "";
     activeAccountId = data.accountId;
     activeAccountName = data.accountName;
     claimRedeemed = false;
@@ -213,6 +327,7 @@ mintBtn?.addEventListener("click", async () => {
 clearClaimBtn?.addEventListener("click", () => {
   stopClaimCountdown();
   activeClaimCode = "";
+  activeClaimId = "";
   activeClaimExpiresAt = 0;
   claimRedeemed = false;
   clearClaimBtn.hidden = true;
@@ -223,12 +338,19 @@ clearClaimBtn?.addEventListener("click", () => {
 });
 
 // Live agent pairing & activity status on the homepage when signed in.
-const mainEl = document.querySelector("main"), liveBox = document.querySelector("#agent-live");
+const liveBox = document.querySelector("#agent-live");
 const signedIn = mainEl?.dataset.signedIn === "1";
-let waitingForAgent = false, baselineAgentIds = null, baselineForkIds = null, polling = false;
+let waitingForAgent = false, copiedFromPage = false, baselineAgentIds = null, baselineForkKeys = null, baselineLiveVersion = null, polling = false, refreshTimer = 0, autoOpenNotice = null;
+const forkKey = (f) => `${f.id}:${f.revision ?? ""}`;
+const cancelAutoRefresh = () => {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+  autoOpenNotice = null;
+};
+addEventListener("pagehide", cancelAutoRefresh);
 const markWaitingForAgent = () => {
   if (!signedIn || !liveBox) return;
   waitingForAgent = true;
+  copiedFromPage = true;
   if (liveBox.hidden) renderWaiting();
 };
 const renderWaiting = () => {
@@ -238,29 +360,71 @@ const renderWaiting = () => {
   const dot = document.createElement("span");
   dot.className = "live-dot waiting";
   dot.setAttribute("aria-hidden", "true");
-  const pairLink = document.createElement("a");
-  pairLink.href = "/_fabric/account#prompt";
-  pairLink.textContent = "generate a 1-step pairing code";
-  p.append(dot, "Waiting for your agent to connect… or ", pairLink, ".");
+  p.append(dot, activeClaimCode
+    ? "Waiting for your agent to redeem the one-time pairing code…"
+    : "Waiting for your agent to connect… or click \"Generate one-time pairing code\" above.");
   liveBox.replaceChildren(p);
 };
 const renderAgentActivity = (data) => {
   if (!liveBox) return;
   if (!baselineAgentIds) {
     baselineAgentIds = new Set((data.agents || []).map((a) => a.id));
-    baselineForkIds = new Set((data.recentForks || []).map((f) => f.id));
+    baselineForkKeys = new Set((data.recentForks || []).map(forkKey));
+    baselineLiveVersion = typeof data.liveVersion === "number" ? data.liveVersion : null;
   }
-  const now = data.now || Date.now();
   const pending = (data.pendingClaims || []).filter((c) => c.status === "pending");
   const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
-  const activeAgents = (data.agents || []).filter((a) => {
-    const ts = a.lastActionAt ?? a.lastUsed ?? a.at ?? 0;
-    return a.working || !baselineAgentIds.has(a.id) || now - ts < 300_000;
-  });
-  const newFork = (data.recentForks || []).find((f) => !baselineForkIds.has(f.id)) || (activeAgents.length ? data.recentForks?.[0] : null);
+  const allAgents = data.agents || [];
+  const issuedMatch = activeClaimId ? (data.issuedClaims || []).find((c) => c.id === activeClaimId) : null;
+  if (activeClaimCode && !claimRedeemed && issuedMatch?.status === "claimed") {
+    claimRedeemed = true;
+    waitingForAgent = false;
+    stopClaimCountdown();
+    if (claimActive) {
+      claimActive.textContent = `Pairing code redeemed by ${issuedMatch.agentName || "your agent"} — generate another code to pair more agents.`;
+      claimActive.hidden = false;
+    }
+    if (claimStatus) claimStatus.textContent = `Paired ${issuedMatch.agentName || "agent"}.`;
+    if (mintBtn) mintBtn.textContent = "Pair another agent (one-time code)";
+  }
+  const newForks = (data.recentForks || []).filter((f) => !baselineForkKeys.has(forkKey(f))).slice(0, 3);
+  const shownForks = newForks.length ? newForks : (allAgents.length && data.recentForks?.length ? [data.recentForks[0]] : []);
+
+  if (baselineLiveVersion !== null && typeof data.liveVersion === "number" && data.liveVersion > baselineLiveVersion && !voiceActive && !refreshTimer) {
+    baselineLiveVersion = data.liveVersion;
+    copiedFromPage = false;
+    autoOpenNotice = { label: "New live version published — refreshing…" };
+    refreshTimer = setTimeout(() => { refreshTimer = 0; location.reload(); }, 800);
+  } else if (copiedFromPage && newForks.length && !voiceActive && !refreshTimer) {
+    const fresh = newForks[0];
+    baselineForkKeys.add(forkKey(fresh));
+    copiedFromPage = false;
+    const title = (fresh.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+    const who = fresh.agentName || "Your agent";
+    autoOpenNotice = { label: `${who} submitted ${title} — opening now…`, url: fresh.url };
+    refreshTimer = setTimeout(() => { refreshTimer = 0; location.assign(fresh.url); }, 1200);
+  }
 
   const nodes = [];
   let tone = "";
+  if (autoOpenNotice) {
+    tone = "working";
+    const p = document.createElement("p");
+    const dot = document.createElement("span");
+    dot.className = "live-dot working";
+    dot.setAttribute("aria-hidden", "true");
+    p.append(dot, autoOpenNotice.label, " ");
+    const stayBtn = document.createElement("button");
+    stayBtn.type = "button";
+    stayBtn.className = "inline-btn quiet";
+    stayBtn.textContent = "Stay here";
+    stayBtn.addEventListener("click", () => {
+      cancelAutoRefresh();
+      renderAgentActivity(data);
+    });
+    p.append(stayBtn);
+    nodes.push(p);
+  }
   for (const c of pending) {
     tone = tone || "pending";
     const p = document.createElement("p");
@@ -286,33 +450,39 @@ const renderAgentActivity = (data) => {
     p.append(dot, "Approved ", strong, " — waiting for confirmation code…");
     nodes.push(p);
   }
-  for (const a of activeAgents.slice(0, 2)) {
-    tone = "working";
-    waitingForAgent = false;
-    if (activeClaimCode && !claimRedeemed && !baselineAgentIds.has(a.id)) {
-      claimRedeemed = true;
-      stopClaimCountdown();
-      if (claimActive) claimActive.textContent = "Pairing code redeemed — agent connected!";
+  if (allAgents.length) {
+    tone = allAgents.some((a) => a.working || !baselineAgentIds.has(a.id)) ? "working" : (tone || "working");
+    const head = document.createElement("p");
+    head.className = "agent-live-head";
+    const manageLink = document.createElement("a");
+    manageLink.href = "/_fabric/account#agents";
+    manageLink.textContent = "Manage / revoke";
+    head.append(`${allAgents.length} paired ${allAgents.length === 1 ? "agent" : "agents"} · `, manageLink);
+    nodes.push(head);
+    for (const a of allAgents) {
+      if (!baselineAgentIds.has(a.id)) waitingForAgent = false;
+      const isActive = Boolean(a.working || !baselineAgentIds.has(a.id));
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = isActive ? "live-dot working" : "live-dot idle";
+      dot.setAttribute("aria-hidden", "true");
+      const strong = document.createElement("strong");
+      strong.textContent = a.name;
+      p.append(dot, strong, ` — ${a.lastAction || "paired"}`);
+      nodes.push(p);
     }
-    const p = document.createElement("p");
-    const dot = document.createElement("span");
-    dot.className = "live-dot working";
-    dot.setAttribute("aria-hidden", "true");
-    const strong = document.createElement("strong");
-    strong.textContent = a.name;
-    p.append(dot, strong, ` is paired with this page — ${a.lastAction || "working…"}`);
-    nodes.push(p);
   }
-  if (newFork) {
+  for (const f of shownForks) {
     const p = document.createElement("p");
-    const title = (newFork.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+    const title = (f.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+    const byText = f.agentName ? ` by ${f.agentName}` : "";
     const openLink = document.createElement("a");
-    openLink.href = newFork.url;
+    openLink.href = f.url;
     openLink.textContent = "Open fork";
     const codeLink = document.createElement("a");
-    codeLink.href = newFork.codeUrl;
+    codeLink.href = f.codeUrl;
     codeLink.textContent = "View code";
-    p.append(`Latest: ${title} · `, openLink, " · ", codeLink);
+    p.append(`Latest: ${title}${byText} · `, openLink, " · ", codeLink);
     nodes.push(p);
   }
 

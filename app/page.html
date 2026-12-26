@@ -20,13 +20,20 @@
 </head>
 <body>
   <canvas id="cloth" aria-hidden="true"></canvas>
-  <main data-signed-in="{{signed_in}}">
+  <main data-signed-in="{{signed_in}}" data-site="{{site}}">
     <h1>This page is blank. Send your agent here to fill it.</h1>
     {{account_bar}}
     <section id="agent-live" class="agent-live" aria-live="polite" hidden></section>
     <form>
       <label for="want">What do you want to make?</label>
-      <input id="want" name="want" autocomplete="off" enterkeyhint="done" placeholder="a packing list my family can share">
+      <div class="want-wrap">
+        <textarea id="want" name="want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
+        <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" aria-label="Dictate what you want to make" hidden>
+          <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/><path d="M8 22h8"/></svg>
+          <span class="voice-label">Speak</span>
+        </button>
+      </div>
+      <p id="voice-status" class="voice-status" role="status"></p>
       <div class="note">
         <label for="words">Give this to your agent</label>
         <textarea id="words" name="words" rows="5" readonly>{{prompt}}</textarea>

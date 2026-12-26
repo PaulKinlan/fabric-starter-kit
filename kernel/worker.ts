@@ -1,9 +1,9 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
 import { accountStep, humanClaimCode, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
-import { isUuid, readBody, Refused, senderOf, sha256 } from "./core.ts";
+import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, signInPage, tryPage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -12,6 +12,7 @@ export { Kernel } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
 const open = { "access-control-allow-origin": "*", "x-content-type-options": "nosniff" }; // For what any visitor can read.
+const requireAccountToPublish = (env: Env) => env.REQUIRE_ACCOUNT_TO_PUBLISH !== "no";
 const missing = () => Response.json({ error: "Not found" }, { status: 404, headers: open });
 const answer = ({ status, body }: Outcome) => new Response(`${body}\n`, { status, headers: { ...open, "content-type": "application/json" } });
 const plain = (text: string, status = 200, headers: HeadersInit = {}) => new Response(text, { status, headers: { ...open, "content-type": "text/plain; charset=utf-8", ...headers } });
@@ -25,6 +26,7 @@ export default {
       if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await watched(await fabric(request, env, url, store), request, env, url, store);
       // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
       if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
+      if (url.pathname === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
       if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: open }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
@@ -118,7 +120,7 @@ async function runFork(request: Request, env: Env, url: URL, store: Store, id: s
 // --- /_fabric ---
 
 async function help(url: URL, env: Env, store: Store): Promise<string> {
-  const { id } = await store.live(), at = `${url.origin}/_fabric`, gate = env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes";
+  const { id } = await store.live(), at = `${url.origin}/_fabric`, gate = requireAccountToPublish(env);
   return `This is ${url.origin}/, an app that holds its own source. You can read all of it, run a fork of it and offer changes.${gate ? " Reading and browser-only forks need no account; publishing a fork or pull request requires a paired passkey account." : " You need no account."}
 
 Protocol: ${PROTOCOL}
@@ -169,11 +171,57 @@ If you work for the owner, the tools are at ${at}/admin/mcp.
 async function fabric(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
   const { method } = request, path = url.pathname.slice("/_fabric".length).replace(/\/$/, ""), sender = senderOf(request.headers.get("cf-connecting-ip"));
   const [, area, first, ...more] = path.split("/"), rest = more.join("/"), get = method === "GET" || method === "HEAD";
+  const forkFabric = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/_fabric(\/.*)?$/i.exec(url.pathname);
+  if (forkFabric && get) {
+    const [, forkId, sub = ""] = forkFabric;
+    const pull = await store.pull(forkId);
+    if (!pull || !pull.app) return missing();
+    if (!sub || sub === "/") {
+      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
+      const vary = { ...open, vary: "accept" };
+      return wants(request, "json") ? Response.json({
+        app: `${url.origin}/_fabric/run/${pull.id}`,
+        version: String(pull.base),
+        revision: pull.revision,
+        protocol: PROTOCOL,
+        source: `/_fabric/forks/${pull.id}/_fabric/source`,
+        data: "/_fabric/data/live",
+        pullRequests: "/_fabric/pull-requests",
+        inbox: "/_fabric/inbox",
+        fork: `/_fabric/fork?from=${pull.id}`,
+        help: text,
+        starterKit: {
+          forkId: pull.id,
+          git: `/_fabric/git/forks/${pull.id}`,
+          run: `/_fabric/run/${pull.id}`,
+          try: `/_fabric/try#change=${pull.id}`,
+          change: `/_fabric/changes/${pull.id}`,
+          parentFabric: "/_fabric",
+        },
+      }, { headers: vary }) : plain(text, 200, vary);
+    }
+    if (sub === "/source" || sub === "/source/") {
+      const entries = await Promise.all(Object.entries(pull.app).sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([p, body]) => [p, await sha256(body)] as const));
+      return Response.json(Object.fromEntries(entries), { headers: open });
+    }
+    if (sub.startsWith("/source/")) {
+      const filePath = decodeURIComponent(sub.slice("/source/".length));
+      return Object.hasOwn(pull.app, filePath) ? plain(pull.app[filePath]) : missing();
+    }
+    return missing();
+  }
   const fork = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/.*)?$/i.exec(url.pathname);
   if (fork) return runFork(request, env, url, store, fork[1], fork[2] ?? "");
+  if (area === "run" && first && get) {
+    if (!isUuid(first)) return missing();
+    const pull = await store.pull(first);
+    if (!pull || !pull.app) return page("Fork not found", `<h1>Fork not found</h1><p>This fork has no runnable app code.</p><p><a href="/_fabric/forks">Browse forks</a></p>`, { status: 404 });
+    return runPage(pull, url.origin);
+  }
   if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
 
   if (area === "account") return account(request, env, url, store, first ?? "");
+  if (area === "voice" && !first && get) return voicePage(url.host);
   if (area === "agents") return agents(request, url, store, first ?? "", sender);
   if (area === "mcp") {
     const agent = await resolveVisitorAgent(request, store);
@@ -194,7 +242,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
         git: "/_fabric/git", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
         account: "/_fabric/account", mcp: "/_fabric/mcp", agents: "/_fabric/agents/register", agentClaim: "/_fabric/agents/claim",
         agentPair: "/_fabric/agents/pair", skill: "/_fabric/source/live/skills/fabric/SKILL.md", agentsMd: "/_fabric/source/live/AGENTS.md",
-        requireAccountToPublish: env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes",
+        requireAccountToPublish: requireAccountToPublish(env),
       }, // Not in the protocol, so under a name of our own.
     }, { headers: vary }) : plain(text, 200, vary);
   }
@@ -206,18 +254,13 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     return text === null ? missing() : plain(text); // Never as a page: its scripts would run on this site.
   }
   if (area === "data" && get) return new Response(await store.share(), { headers: { ...open, "content-type": "application/json" } });
-  if (area === "fork" && get) return page("Fork this app", `<h1>Fork this app</h1>
-<h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
-<h2>On this server</h2><p>Offer your change as a pull request. If the owner agrees, it runs at an address of its own on this site.</p>
-<h2>With a coding agent</h2><p>Give it this, and say what you want:</p><pre>Read ${escape(url.origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>
-<h2>On your own Cloudflare account (with live history)</h2><pre>git clone ${escape(url.origin)} my-app
-cd my-app
-npm install
-npx wrangler deploy --name my-app
-npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
-<h2>One-click template deploy (GitHub starter)</h2><p><a class="button" href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> — creates a fresh copy from the template repository without live edits.</p>`);
+  if (area === "fork" && get) {
+    const fromId = url.searchParams.get("from");
+    const fromFork = fromId && isUuid(fromId) ? await store.pull(fromId) : null;
+    return forkPage(url.origin, fromFork && fromFork.app ? fromFork : null);
+  }
 
-  if (area === "git" && get) return git(path.slice("/git".length), url, store);
+  if (area === "git" && (get || method === "POST")) return git(request, path.slice("/git".length), url, store);
 
   if (area === "forks" && !first && get) {
     const forks = await store.pulls("fork");
@@ -240,7 +283,7 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
           ? { accountId: browserUser.user.id, accountName: browserUser.user.name, agentName: null }
           : null;
       const ownerWho = !actor ? await whoIs(request, env, store) : null;
-      if (env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes" && !rest && !actor && !ownerWho) {
+      if (requireAccountToPublish(env) && !rest && !actor && !ownerWho) {
         return Response.json({
           error: "An account is required to publish a fork or pull request on this site. Browser-only tries at /_fabric/try need no account.",
           accountUrl: `${url.origin}/_fabric/account`,
@@ -310,7 +353,7 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
     if (text === null || !type) return missing();
     const headers = new Headers({ ...open, "content-type": `${type}; charset=utf-8`, "cache-control": type === "image/svg+xml" ? "public, max-age=86400" : "no-cache" });
     // Forks run in this one page. The policy gives it an origin of its own and no network, also when it's opened by itself.
-    if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+    if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
     if (type === "image/svg+xml") headers.set("content-security-policy", "default-src 'none'; sandbox");
     return new Response(text, { headers });
   }
@@ -352,24 +395,76 @@ function asOffer(text: string): { note: string; base?: number; changes?: unknown
   return { note: text };
 }
 
-// Git's "dumb" protocol: the client reads files in the layout of a .git folder. Enough to clone and fetch, and there is no push.
-async function git(path: string, url: URL, store: Store): Promise<Response> {
+// Git Smart HTTP (read-only upload-pack) + Dumb HTTP fallback. No push.
+async function gitUploadPack(request: Request, store: Store): Promise<Response> {
+  const raw = new Uint8Array(await request.arrayBuffer());
+  if (raw.length > 262_144) throw new Refused(413, "Request too large");
+  const bytes = (request.headers.get("content-encoding") ?? "").toLowerCase() === "gzip"
+    ? new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : raw;
+  const lines = parsePktLines(bytes);
+  const wants: string[] = [];
+  const haves: string[] = [];
+  let useSideband64k = false, useSideband = false;
+  for (const line of lines) {
+    if (line.startsWith("want ")) {
+      const [_, sha, ...caps] = line.split(" ");
+      if (/^[0-9a-f]{40}$/.test(sha ?? "")) wants.push(sha);
+      for (const cap of caps) {
+        if (cap === "side-band-64k") useSideband64k = true;
+        else if (cap === "side-band") useSideband = true;
+      }
+    } else if (line.startsWith("have ")) {
+      const sha = line.slice(5, 45);
+      if (/^[0-9a-f]{40}$/.test(sha)) haves.push(sha);
+    }
+  }
+  if (!wants.length) return plain("Missing want\n", 400);
+  const { common, pack } = await store.gitPack(wants, haves);
+  const prefix = pktLine(common ? `ACK ${common}\n` : "NAK\n");
+  const bodyPack = useSideband64k ? frameSideband(pack, 65515) : useSideband ? frameSideband(pack, 995) : pack;
+  const out = new Uint8Array(prefix.length + bodyPack.length);
+  out.set(prefix, 0);
+  out.set(bodyPack, prefix.length);
+  return new Response(out, { headers: { ...open, "content-type": "application/x-git-upload-pack-result", "cache-control": "no-cache" } });
+}
+
+async function git(request: Request, path: string, url: URL, store: Store): Promise<Response> {
+  const smart = url.searchParams.get("service") === "git-upload-pack";
   const fork = /^\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.git)?(\/.*)?$/i.exec(path);
   if (fork) {
     const [, forkId, sub = ""] = fork;
+    if (sub === "/git-upload-pack" && request.method === "POST") {
+      if (!(await store.gitForkRefList(forkId))) return plain("Not found\n", 404);
+      return gitUploadPack(request, store);
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") return plain("Method not allowed\n", 405);
     if (sub === "") {
-      return (await store.gitForkRefs(forkId)) ? plain(`Clone this fork with:\n\ngit clone ${url.origin}/_fabric/git/forks/${forkId}\n`) : plain("Not found\n", 404);
+      return (await store.gitForkRefs(forkId)) ? plain(`Clone this fork with:\n\ngit clone ${url.origin}/_fabric/git/forks/${forkId}.git\n`) : plain("Not found\n", 404);
     }
     if (sub === "/HEAD") return (await store.gitForkRefs(forkId)) ? plain("ref: refs/heads/main\n") : plain("Not found\n", 404);
     if (sub === "/info/refs") {
+      if (smart) {
+        const list = await store.gitForkRefList(forkId);
+        if (!list) return plain("Not found\n", 404);
+        return new Response(smartRefsAdvertisement(list.refs, list.headId), { headers: { ...open, "content-type": "application/x-git-upload-pack-advertisement", "cache-control": "no-cache" } });
+      }
       const refs = await store.gitForkRefs(forkId);
       return refs ? plain(refs, 200, { "cache-control": "no-cache" }) : plain("Not found\n", 404);
     }
     const obj = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(sub), bytes = obj && (await store.gitObject(obj[1] + obj[2]));
     return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
   }
+  if (path === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
+  if (request.method !== "GET" && request.method !== "HEAD") return plain("Method not allowed\n", 405);
   if (path === "/HEAD") return plain("ref: refs/heads/main\n");
-  if (path === "/info/refs") return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
+  if (path === "/info/refs") {
+    if (smart) {
+      const list = await store.gitRefList();
+      return new Response(smartRefsAdvertisement(list.refs, list.headId), { headers: { ...open, "content-type": "application/x-git-upload-pack-advertisement", "cache-control": "no-cache" } });
+    }
+    return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
+  }
   const object = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(path), bytes = object && (await store.gitObject(object[1] + object[2]));
   return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
 }
@@ -485,7 +580,9 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
     const activity = await store.accountActivity(user.id);
     return Response.json({
       now: activity.now,
+      liveVersion: activity.liveVersion,
       pendingClaims: activity.pendingClaims.map((c) => ({ ...c, approveUrl: `/_fabric/account?claim=${c.id}` })),
+      issuedClaims: activity.issuedClaims,
       agents: activity.agents.map((a) => ({ ...a, working: Boolean((a.lastActionAt ?? a.lastUsed ?? a.at) && activity.now - (a.lastActionAt ?? a.lastUsed ?? a.at) < 120_000) })),
       recentForks: activity.recentForks.map((f) => ({ ...f, url: `/_fabric/try#change=${f.id}`, codeUrl: `/_fabric/changes/${f.id}`, gitUrl: `${url.origin}/_fabric/git/forks/${f.id}` })),
     }, { headers: baseHeaders });
@@ -496,7 +593,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const claimId = url.searchParams.get("claim");
   const pendingClaim = claimId ? await store.getVisitorAgentClaim(claimId) : null;
   const pairedAgents = known ? await store.listVisitorAgents(known.user.id) : [];
-  return accountPage(url.host, known && { ...known.user, passkeys: (await store.passkeysOf(known.user.id)).length }, { pendingClaim, agents: pairedAgents });
+  return accountPage(url.host, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents });
 }
 
 // --- /_fabric/admin ---

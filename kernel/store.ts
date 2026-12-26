@@ -1,7 +1,7 @@
 // The one Durable Object. It keeps every version of the source, the pull requests, the inbox and the owner's sign-in, and it runs the
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
-import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, isUuid, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 
@@ -21,6 +21,7 @@ export interface Env {
 
 export interface User { id: string; name: string }
 export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number }
+export interface AccountPasskeyInfo { id: string; label: string; at: number | null; lastUsed: number | null }
 
 export interface Actor { accountId: string; accountName: string; agentName?: string | null }
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
@@ -38,9 +39,11 @@ export interface VisitorAgentClaim { id: string; name: string; scopes: string[];
 export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction?: string | null; lastActionAt?: number | null }
 export interface AccountActivity {
   now: number;
+  liveVersion: number;
   pendingClaims: { id: string; name: string; scopes: string[]; at: number; until: number; status: string }[];
+  issuedClaims: { id: string; status: string; agentName: string; at: number; until: number }[];
   agents: { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction: string | null; lastActionAt: number | null }[];
-  recentForks: { id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
+  recentForks: { id: string; revision: string | null; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
 }
 export interface ResolvedVisitorAgent { agentId: string; agentName: string; scopes: string[]; accountId: string; accountName: string }
 export interface Outcome { status: number; body: string }
@@ -56,7 +59,7 @@ const schema = `
     account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', at INTEGER, last_used INTEGER);
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, requested_account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, last_action TEXT, last_action_at INTEGER, revoked INTEGER);
@@ -155,6 +158,9 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("visitor_agent_claims", "requested_account", "TEXT");
       ensureCol("visitor_agents", "last_action", "TEXT");
       ensureCol("visitor_agents", "last_action_at", "INTEGER");
+      ensureCol("account_passkeys", "label", "TEXT NOT NULL DEFAULT ''");
+      ensureCol("account_passkeys", "at", "INTEGER");
+      ensureCol("account_passkeys", "last_used", "INTEGER");
       for (const row of this.rows<{ id: number }>("SELECT id FROM pulls WHERE public_id IS NULL OR public_id = ''")) {
         this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
       }
@@ -217,6 +223,7 @@ export class Kernel extends DurableObject<Env> {
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
     const id = (base ?? 0) + 1;
     this.rows("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)", id, JSON.stringify(sorted), note, by, at, commit.id);
+    this.rows("UPDATE pulls SET commit_id = NULL WHERE commit_id IS NOT NULL");
     return id;
   }
 
@@ -267,21 +274,82 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Git, read only ---
 
-  gitRefs(): string {
+  gitRefList(): { headId: string; refs: { id: string; name: string }[] } {
     const versions = this.versions();
-    return [`${versions[0].commit_id}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
+    const headId = versions[0].commit_id;
+    const refs = [{ id: headId, name: "refs/heads/main" }, ...versions.map(({ id, commit_id }) => ({ id: commit_id, name: `refs/tags/v${id}` }))]
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    return { headId, refs };
+  }
+  gitRefs(): string {
+    return this.gitRefList().refs.map(({ id, name }) => `${id}\t${name}`).join("\n") + "\n";
   }
   gitObject(id: string): ArrayBuffer | null {
     // This has the text of open pull requests too. Those are public already.
     return this.rows<{ bytes: ArrayBuffer }>("SELECT bytes FROM objects WHERE id = ?", id)[0]?.bytes ?? null;
   }
+  async gitForkRefList(id: string): Promise<{ headId: string; refs: { id: string; name: string }[] } | null> {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    const commitId = await this.ensurePullCommit(row);
+    if (!commitId) return null;
+    const versions = this.versions();
+    const refs = [{ id: commitId, name: "refs/heads/main" }, ...versions.map(({ id, commit_id }) => ({ id: commit_id, name: `refs/tags/v${id}` }))]
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    return { headId: commitId, refs };
+  }
+  async gitPack(wants: string[], haves: string[]): Promise<{ common: string | null; pack: Uint8Array }> {
+    const shaRe = /^[0-9a-f]{40}$/;
+    const cleanWants = [...new Set(wants.filter((s) => shaRe.test(s)))].slice(0, 256);
+    const cleanHaves = [...new Set(haves.filter((s) => shaRe.test(s)))].slice(0, 256);
+    const loadObject = async (id: string) => {
+      const raw = this.gitObject(id);
+      if (!raw) return null;
+      return inflateLooseGitObject(new Uint8Array(raw));
+    };
+    const walk = async (starts: string[], skip: Set<string> | null) => {
+      const seen = new Set<string>();
+      const out: { type: "commit" | "tree" | "blob"; body: Uint8Array }[] = [];
+      const queue = [...starts];
+      while (queue.length && seen.size < 5000) {
+        const id = queue.pop()!;
+        if (seen.has(id) || skip?.has(id)) continue;
+        const obj = await loadObject(id);
+        if (!obj) continue;
+        seen.add(id);
+        out.push(obj);
+        if (obj.type === "commit") queue.push(...parseCommitRefs(obj.body));
+        else if (obj.type === "tree") queue.push(...parseTreeRefs(obj.body));
+      }
+      return { seen, out };
+    };
+    let common: string | null = null;
+    for (const h of cleanHaves) {
+      if (this.gitObject(h)) { common = h; break; }
+    }
+    const exclude = cleanHaves.length ? (await walk(cleanHaves, null)).seen : null;
+    const { out } = await walk(cleanWants, exclude);
+    return { common, pack: await buildPackfile(out) };
+  }
   private async ensurePullCommit(row: PullRow): Promise<string | null> {
     if (!row.files) return null;
     if (row.commit_id) return row.commit_id;
-    const files = JSON.parse(row.files) as Files;
-    const sorted = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1));
+    const live = this.liveOrNone();
+    const liveFiles = live ? this.filesOf(live.id) : {};
+    const baseFiles = this.filesOf(row.base);
+    const pullFiles = JSON.parse(row.files) as Files;
+    // Inherit the latest live kernel/config, overlay all app/ files from the fork verbatim,
+    // and carry forward any explicit non-app/ edits or deletions made against the fork's base.
+    const merged: Files = Object.fromEntries(Object.entries(liveFiles).filter(([path]) => !inApp(path)));
+    for (const [path, hash] of Object.entries(pullFiles)) if (inApp(path)) merged[path] = hash;
+    for (const path of differing(baseFiles, pullFiles)) {
+      if (inApp(path)) continue;
+      if (Object.hasOwn(pullFiles, path)) merged[path] = pullFiles[path];
+      else delete merged[path];
+    }
+    const sorted = Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1));
     const blobs = Object.fromEntries(sorted.map(([path, hash]) => [path, this.rows<{ git: string }>("SELECT git FROM files WHERE hash = ?", hash)[0].git]));
-    const parent = this.rows<{ commit_id: string }>("SELECT commit_id FROM versions WHERE id = ?", row.base)[0]?.commit_id ?? null;
+    const parent = live?.commit_id ?? null;
     const trees = await gitTrees(blobs);
     const commit = await gitCommit({ tree: trees[trees.length - 1].id, parent, by: row.by, note: row.note || "Fork", at: row.at });
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
@@ -293,7 +361,7 @@ export class Kernel extends DurableObject<Env> {
     try { row = this.pullRow(id); } catch { return null; }
     const commitId = await this.ensurePullCommit(row);
     if (!commitId) return null;
-    const versions = this.rows<{ id: number; commit_id: string }>("SELECT id, commit_id FROM versions WHERE id <= ? ORDER BY id DESC LIMIT 200", row.base);
+    const versions = this.versions();
     return [`${commitId}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
   }
 
@@ -528,25 +596,38 @@ export class Kernel extends DurableObject<Env> {
   endSession(ticket: string) { this.rows("DELETE FROM sessions WHERE ticket = ?", ticket); }
   passkey(id: string): AccountPasskey | null { return this.rows<AccountPasskey>("SELECT id, account, public_key AS publicKey, counter FROM account_passkeys WHERE id = ?", id)[0] ?? null; }
   passkeysOf(account: string): string[] { return this.rows<{ id: string }>("SELECT id FROM account_passkeys WHERE account = ?", account).map(({ id }) => id); }
-  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", counter, id); }
-  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number }, adding: boolean): Promise<Outcome> {
+  passkeyListOf(account: string): AccountPasskeyInfo[] {
+    return this.rows<AccountPasskeyInfo>("SELECT id, label, at, last_used AS lastUsed FROM account_passkeys WHERE account = ? ORDER BY COALESCE(at, 0) ASC, rowid ASC", account);
+  }
+  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", counter, Date.now(), id); }
+  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number; label?: string }, adding: boolean): Promise<Outcome> {
     return outcome(async () => {
       if (this.passkey(passkey.id)) throw new Refused(409, "That passkey is in use already");
       const there = this.rows("SELECT 1 FROM accounts WHERE id = ?", user.id).length > 0;
       if (adding !== there) throw new Refused(409, adding ? "That account is gone" : "That account exists already");
       if (this.passkeysOf(user.id).length >= 10) throw new Refused(409, "An account can have up to 10 passkeys");
-      if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, Date.now());
-      this.rows("INSERT INTO account_passkeys VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+      const now = Date.now(), label = passkey.label ?? "";
+      if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, now);
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, NULL)", passkey.id, user.id, passkey.publicKey, passkey.counter, label, now);
+      return { ok: true, passkey: { id: passkey.id, label, at: now, lastUsed: null } };
+    });
+  }
+  removePasskey(accountId: string, passkeyId: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (this.passkeysOf(accountId).length <= 1) throw new Refused(409, "Keep at least one passkey so you don't lock yourself out");
+      const deleted = this.rows("DELETE FROM account_passkeys WHERE id = ? AND account = ? RETURNING id", passkeyId, accountId);
+      if (!deleted.length) throw new Refused(404, "No such passkey");
       return { ok: true };
     });
   }
   ensureOwnerAccount(user: User, passkey: { id: string; publicKey: string; counter: number }) {
-    this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, Date.now());
+    const now = Date.now();
+    this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, now);
     const existing = this.passkey(passkey.id);
     if (!existing) {
-      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter) VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter, "Owner passkey", now, now);
     } else if (existing.account === user.id && passkey.counter > existing.counter) {
-      this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", passkey.counter, passkey.id);
+      this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", passkey.counter, now, passkey.id);
     }
   }
   renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }
@@ -575,10 +656,10 @@ export class Kernel extends DurableObject<Env> {
       const now = Date.now(), until = now + 15 * 60_000, id = crypto.randomUUID();
       this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
       this.rows(
-        "INSERT INTO visitor_agent_claims (id, name, scopes, account, code_hash, status, at, until) VALUES (?, '', ?, ?, ?, 'human_issued', ?, ?)",
+        "INSERT INTO visitor_agent_claims (id, name, scopes, account, requested_account, code_hash, status, at, until) VALUES (?, '', ?, ?, NULL, ?, 'human_issued', ?, ?)",
         id, JSON.stringify(scopes), accountId, codeHash, now, until,
       );
-      return { expiresAt: until, scopes };
+      return { claimId: id, expiresAt: until, scopes };
     }, 201);
   }
   redeemHumanClaimCode(codeHash: string, agentName: string, tokenHash: string, sender: string): Promise<Outcome> {
@@ -593,6 +674,8 @@ export class Kernel extends DurableObject<Env> {
       if (!row || row.until < Date.now() || !row.account) throw new Refused(404, "That claim code is invalid or expired");
       const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
       if (!acct) throw new Refused(404, "That account no longer exists");
+      const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", acct.id);
+      if (n >= 20) throw new Refused(400, "An account can have up to 20 active agent tokens");
       const updated = this.rows(
         "UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL, name = ? WHERE id = ? AND status = 'human_issued' RETURNING id",
         cleanName, row.id,
@@ -638,6 +721,8 @@ export class Kernel extends DurableObject<Env> {
       if (row.code_hash !== codeHash) throw new Refused(403, "That confirmation code does not match");
       const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
       if (!acct) throw new Refused(404, "That account no longer exists");
+      const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", acct.id);
+      if (n >= 20) throw new Refused(400, "An account can have up to 20 active agent tokens");
       const agentId = crypto.randomUUID(), now = Date.now();
       this.rows("UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL WHERE id = ?", claimId);
       this.rows(
@@ -677,15 +762,20 @@ export class Kernel extends DurableObject<Env> {
       "SELECT id, name, scopes, at, until, status FROM visitor_agent_claims WHERE until > ? AND ((status = 'pending' AND requested_account = ?) OR (status = 'approved' AND account = ?)) ORDER BY at DESC LIMIT 10",
       now, accountId, accountId,
     ).map((c) => ({ ...c, scopes: JSON.parse(c.scopes) }));
+    const issuedClaims = this.rows<{ id: string; status: string; agentName: string; at: number; until: number }>(
+      "SELECT id, status, name AS agentName, at, until FROM visitor_agent_claims WHERE account = ? AND until > ? AND status IN ('human_issued', 'claimed') ORDER BY at DESC LIMIT 10",
+      accountId, now,
+    );
     const agents = this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null; last_action: string | null; last_action_at: number | null }>(
       "SELECT id, name, scopes, at, last_used, last_action, last_action_at FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY COALESCE(last_used, at) DESC LIMIT 20",
       accountId,
     ).map((a) => ({ id: a.id, name: a.name, scopes: JSON.parse(a.scopes), at: a.at, lastUsed: a.last_used, lastAction: a.last_action, lastActionAt: a.last_action_at }));
-    const recentForks = this.rows<{ id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }>(
-      "SELECT public_id AS id, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
+    const recentForks = this.rows<{ id: string; revision: string | null; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }>(
+      "SELECT public_id AS id, revision, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
       accountId,
     );
-    return { now, pendingClaims, agents, recentForks };
+    const liveVersion = this.live().id;
+    return { now, liveVersion, pendingClaims, issuedClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
     return outcome(async () => {
