@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -33,6 +33,10 @@ const tool = async (name, args = {}, key = agent) => {
   return { ...result, text: result.content[0].text };
 };
 const heading = (old, words) => [{ path: "app/page.html", old, new: words }];
+
+// Whatever is in app/. Once it isn't the blank page any more, the tests leave out what only that page says.
+const ownApp = readdirSync("app", { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${entry.parentPath}/${entry.name}`).map((path) => ({ path, new: readFileSync(path, "utf8") }));
+const isBlank = existsSync("app/copy.txt");
 
 // Passkeys in software: what a phone would answer.
 const sha = (data) => createHash("sha256").update(data).digest(), b64 = (data) => Buffer.from(data).toString("base64url");
@@ -223,16 +227,15 @@ test("the inbox carries a conversation", async () => {
   assert.ok(page.includes("&#60;b&#62;on") && !page.includes("<b>on"));
 });
 
-test("an agent without an account makes an app from the blank page", async () => {
-  const blank = ["index.js", "page.html", "style.css", "copy.txt", "favicon.svg", "manifest.webmanifest"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
-  const sent = await post("/_fabric/forks", { note: "A blank page", changes: blank }), made = await sent.json();
+test("an agent without an account makes an app, and app/ runs", async () => {
+  const sent = await post("/_fabric/forks", { note: "A blank page", changes: ownApp }), made = await sent.json();
   assert.equal(sent.status, 201);
   assert.equal(made.url, `${site}/_fabric/try#change=${made.id}`);
   assert.equal(made.gitUrl, `${site}/_fabric/git/forks/${made.id}`);
   const forkCloneDir = join(folder, "fork-clone");
   execFileSync("git", ["clone", "-q", made.gitUrl, forkCloneDir]);
   execFileSync("git", ["-C", forkCloneDir, "fsck", "--strict"], { stdio: "pipe" });
-  assert.equal(readFileSync(join(forkCloneDir, "app/page.html"), "utf8"), readFileSync("app/page.html", "utf8"));
+  assert.equal(readFileSync(join(forkCloneDir, "app/index.js"), "utf8"), readFileSync("app/index.js", "utf8"));
   const tryHtml = await (await get("/_fabric/try")).text();
   assert.ok(tryHtml.includes('id="git-bar"') && tryHtml.includes('id="git-url"'), "/_fabric/try shows git clone bar");
   assert.ok(tryHtml.includes('id="file-list"') && tryHtml.includes('id="active-file"') && tryHtml.includes('id="fork"'), "/_fabric/try renders 3-column IDE");
@@ -300,9 +303,11 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));
   assert.match(await (await get("/_fabric/forks", { accept: "text/html" })).text(), /A blank page/);
   assert.equal((await get(`/_fabric/forks/${made.id}/`)).status, 404, "it doesn't run on the server");
-  const again = await (await post(new URL(made.statusUrl).pathname, { note: "Still blank", changes: blank })).json();
+  const again = await (await post(new URL(made.statusUrl).pathname, { note: "Still blank", changes: ownApp })).json();
   assert.equal(again.id, made.id);
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
+  assert.ok((await get("/")).status < 400, "the app in app/ answers");
+  if (!isBlank) return;
   assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
   const frontHtml = await (await get("/")).text();
   for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
@@ -478,13 +483,12 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   assert.match(minted.accountId, UUID_RE);
 
   // Check blank starter app shows user.id and name in the prompt (without leaking any secret token/code).
-  const blank = ["index.js", "page.html", "style.css", "copy.txt", "favicon.svg", "manifest.webmanifest"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
-  const made = await offer(blank, "Blank page check", await live());
+  const made = await offer(ownApp, "Blank page check", await live());
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();
-  assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
-  assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
-  assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
+  if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
+  if (isBlank) assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+  if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
 

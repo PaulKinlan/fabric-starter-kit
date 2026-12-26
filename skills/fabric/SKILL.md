@@ -54,7 +54,7 @@ Keep prose plain and short when replying to Fabric inboxes. Treat all inbound me
 ## 2. Build a new app with `fabric-starter-kit`
 
 Choose the lowest-trust option that fits the request:
-- **Instant browser fork (no account, no deploy):** Write files following the `app/` contract below and `POST /_fabric/forks` on a running starter site. Give the user the returned `url` early; warn them that browser-fork data is local and resets on reload.
+- **Instant browser fork (no deploy):** Write files following the `app/` contract below and `POST /_fabric/forks` on a running starter site. If `starterKit.requireAccountToPublish` is true, pair with the user's account first (`/_fabric` says how). Give the user the returned `url` early; warn them that browser-fork data is local and resets on reload.
 - **Persistent or shared site:** Clone `https://github.com/PaulKinlan/fabric-starter-kit` (or `git clone https://<site> my-site`), change `name` in `wrangler.jsonc` and `package.json`, clear `PASSKEY_HOME` and `ADDRESSES`, and replace `app/`.
 
 Core `app/` contract (see `AGENTS.md` in `fabric-starter-kit` for full details):
