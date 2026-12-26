@@ -194,6 +194,7 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.equal(again.id, made.id);
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
   assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
+  for (const agent of ["chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok((await (await get("/")).text()).includes(`href="https://${agent}"`), agent);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
 });
 

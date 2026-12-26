@@ -17,6 +17,9 @@ input::placeholder { color: var(--faint); opacity: 1; }
 textarea { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 14px; padding: 0; font: inherit; color: inherit; background: none; border: 0; resize: none; field-sizing: content; overflow-wrap: anywhere; }
 button { font: inherit; font-weight: 700; min-height: 48px; padding: 0 28px; margin-right: 12px; color: #1a2340; background: var(--weld); border: 0; border-radius: 10px; cursor: pointer; }
 button:hover { background: #f3cb5c; } button:active { transform: translateY(1px); }
+.note ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; padding: 0; list-style: none; } .note li { padding: 0; }
+.note a { display: flex; align-items: center; min-height: 44px; padding: 0 16px; color: #fff; font-weight: 600; text-decoration: none; border: 1.5px solid #a9b8ff; border-radius: 10px; } .note a:hover { background: #4152b3; }
+#open { margin-top: 20px; font-weight: 600; } .note .hint { font-size: .9rem; color: #dfe4ff; }
 .note p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 0; margin: 0; }
 ol { margin: 0; padding-left: 1.4em; } li { padding: 6px 0 6px 6px; } li::marker { font-weight: 700; color: var(--indigo); }
 .agent { margin: 40px 0; padding: 14px 18px; background: var(--panel); border-radius: 12px; overflow-wrap: anywhere; }
