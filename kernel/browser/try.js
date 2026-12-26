@@ -123,7 +123,7 @@ importLoad?.addEventListener("click", () => {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const live = await fetch("/_fabric/try/start").then(json);
-let files = { ...live.files }, visited = ""; // The published fork that runs here, as long as nobody edits it.
+let files = { ...live.files }, visited = "", visitedRevision = ""; // The published fork that runs here, as long as nobody edits it.
 const hash = new URLSearchParams(location.hash.slice(1));
 try {
   if (hash.has("change")) {
@@ -133,6 +133,7 @@ try {
     if (!change.app) throw new Error("That one is only words, so there is nothing to run");
     files = change.app;
     visited = change.id;
+    visitedRevision = change.revision ?? "";
     setGit(change.gitUrl || `${location.origin}/_fabric/git/forks/${change.id}`, "Clone this fork with Git");
     if (viewCode) {
       viewCode.href = `/_fabric/changes/${encodeURIComponent(change.id)}`;
@@ -329,3 +330,29 @@ addEventListener("message", ({ source, data }) => {
   else if (typeof data?.problem === "string") stopped(data.problem);
 });
 frame.src = frame.src; // It may have loaded before this script listened.
+
+// Auto-refresh preview when the agent updates the currently viewed fork (stops once the user edits code locally).
+let forkPollBusy = false;
+const pollVisitedFork = async () => {
+  if (!visited || forkPollBusy || document.visibilityState !== "visible") return;
+  forkPollBusy = true;
+  try {
+    const updated = await fetch(`/_fabric/pull-requests/${encodeURIComponent(visited)}`, { headers: { accept: "application/json" } }).then(json);
+    if (updated?.app && updated.revision && updated.revision !== visitedRevision) {
+      visitedRevision = updated.revision;
+      files = { ...updated.app };
+      for (const k of Object.keys(baseline)) delete baseline[k];
+      Object.assign(baseline, files);
+      const nextTitle = updated.note?.trim().split("\n")[0].slice(0, 120);
+      if (nextTitle) document.title = document.querySelector("#name").textContent = nextTitle;
+      renderFileList();
+      const targetPath = Object.hasOwn(files, currentPath) ? currentPath : (Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "");
+      if (targetPath) selectFile(targetPath);
+      run();
+      say("Updated by agent — preview refreshed.");
+    }
+  } catch {}
+  finally { forkPollBusy = false; }
+};
+setInterval(pollVisitedFork, 4000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollVisitedFork(); });

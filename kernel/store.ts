@@ -38,10 +38,11 @@ export interface VisitorAgentClaim { id: string; name: string; scopes: string[];
 export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction?: string | null; lastActionAt?: number | null }
 export interface AccountActivity {
   now: number;
+  liveVersion: number;
   pendingClaims: { id: string; name: string; scopes: string[]; at: number; until: number; status: string }[];
   issuedClaims: { id: string; status: string; agentName: string; at: number; until: number }[];
   agents: { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction: string | null; lastActionAt: number | null }[];
-  recentForks: { id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
+  recentForks: { id: string; revision: string | null; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
 }
 export interface ResolvedVisitorAgent { agentId: string; agentName: string; scopes: string[]; accountId: string; accountName: string }
 export interface Outcome { status: number; body: string }
@@ -690,11 +691,12 @@ export class Kernel extends DurableObject<Env> {
       "SELECT id, name, scopes, at, last_used, last_action, last_action_at FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY COALESCE(last_used, at) DESC LIMIT 20",
       accountId,
     ).map((a) => ({ id: a.id, name: a.name, scopes: JSON.parse(a.scopes), at: a.at, lastUsed: a.last_used, lastAction: a.last_action, lastActionAt: a.last_action_at }));
-    const recentForks = this.rows<{ id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }>(
-      "SELECT public_id AS id, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
+    const recentForks = this.rows<{ id: string; revision: string | null; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }>(
+      "SELECT public_id AS id, revision, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
       accountId,
     );
-    return { now, pendingClaims, issuedClaims, agents, recentForks };
+    const liveVersion = this.live().id;
+    return { now, liveVersion, pendingClaims, issuedClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
     return outcome(async () => {

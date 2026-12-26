@@ -89,6 +89,17 @@ let activeAccountId = "";
 let activeAccountName = "";
 let activeClaimExpiresAt = 0;
 let promptTimer = 0;
+let copiedFromPage = false;
+let baselineLiveVersion = null;
+let baselineForkKeys = null;
+let refreshTimer = 0;
+let autoOpenNotice = null;
+const forkKey = (f) => `${f.id}:${f.revision ?? ""}`;
+const cancelAutoRefresh = () => {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+  autoOpenNotice = null;
+};
+addEventListener("pagehide", cancelAutoRefresh);
 const promptWant = document.querySelector("#prompt-want");
 const promptBox = document.querySelector("#prompt-box");
 const promptText = document.querySelector("#prompt-text");
@@ -171,6 +182,7 @@ const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
 
 for (const link of promptLinks) {
   link.addEventListener("click", (event) => {
+    copiedFromPage = true;
     let copied = false;
     if (promptText?.value) {
       promptText.select();
@@ -259,6 +271,7 @@ on("#prompt-mint", "click", trying(async (event) => {
     activeAccountName = out.accountName;
     updatePrompt();
     if (promptBox) promptBox.hidden = false;
+    copiedFromPage = true;
     startPromptCountdown(out.expiresAt || Date.now() + 15 * 60_000);
     if (promptStatus) promptStatus.textContent = "Claim code ready (single-use).";
   } finally {
@@ -269,6 +282,7 @@ on("#prompt-mint", "click", trying(async (event) => {
 
 on("#prompt-copy", "click", async () => {
   if (!promptText) return;
+  copiedFromPage = true;
   promptText.select();
   const ok = await navigator.clipboard.writeText(promptText.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   if (promptStatus) promptStatus.textContent = ok ? "Copied. Paste it to your agent." : "Copy the selected prompt.";
@@ -283,7 +297,42 @@ if (liveBox) {
   let polling = false;
 
   const renderLive = (data) => {
+    if (baselineLiveVersion === null && typeof data.liveVersion === "number") baselineLiveVersion = data.liveVersion;
+    if (!baselineForkKeys) baselineForkKeys = new Set((data.recentForks || []).map(forkKey));
+
+    const newForks = (data.recentForks || []).filter((f) => !baselineForkKeys.has(forkKey(f)));
+    if (baselineLiveVersion !== null && typeof data.liveVersion === "number" && data.liveVersion > baselineLiveVersion && !promptVoiceActive && !refreshTimer) {
+      baselineLiveVersion = data.liveVersion;
+      copiedFromPage = false;
+      autoOpenNotice = { label: "New live version published — refreshing…" };
+      refreshTimer = setTimeout(() => { refreshTimer = 0; location.reload(); }, 800);
+    } else if (copiedFromPage && newForks.length && !promptVoiceActive && !refreshTimer) {
+      const fresh = newForks[0];
+      baselineForkKeys.add(forkKey(fresh));
+      copiedFromPage = false;
+      const title = (fresh.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+      autoOpenNotice = { label: `Submitted ${title} — opening now…` };
+      refreshTimer = setTimeout(() => { refreshTimer = 0; location.assign(fresh.url); }, 1200);
+    }
+
     const nodes = [];
+    if (autoOpenNotice) {
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot working";
+      dot.setAttribute("aria-hidden", "true");
+      p.append(dot, autoOpenNotice.label, " ");
+      const stayBtn = document.createElement("button");
+      stayBtn.type = "button";
+      stayBtn.className = "quiet ide-btn";
+      stayBtn.textContent = "Stay here";
+      stayBtn.addEventListener("click", () => {
+        cancelAutoRefresh();
+        renderLive(data);
+      });
+      p.append(stayBtn);
+      nodes.push(p);
+    }
     const pending = (data.pendingClaims || []).filter((c) => c.status === "pending" && c.id !== initialClaimId);
     const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
     const activeAgents = (data.agents || []).filter((a) => a.working || !initialAgentIds.has(a.id));

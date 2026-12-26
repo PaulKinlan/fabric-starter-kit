@@ -340,10 +340,17 @@ clearClaimBtn?.addEventListener("click", () => {
 // Live agent pairing & activity status on the homepage when signed in.
 const liveBox = document.querySelector("#agent-live");
 const signedIn = mainEl?.dataset.signedIn === "1";
-let waitingForAgent = false, baselineAgentIds = null, baselineForkIds = null, polling = false;
+let waitingForAgent = false, copiedFromPage = false, baselineAgentIds = null, baselineForkKeys = null, baselineLiveVersion = null, polling = false, refreshTimer = 0, autoOpenNotice = null;
+const forkKey = (f) => `${f.id}:${f.revision ?? ""}`;
+const cancelAutoRefresh = () => {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+  autoOpenNotice = null;
+};
+addEventListener("pagehide", cancelAutoRefresh);
 const markWaitingForAgent = () => {
   if (!signedIn || !liveBox) return;
   waitingForAgent = true;
+  copiedFromPage = true;
   if (liveBox.hidden) renderWaiting();
 };
 const renderWaiting = () => {
@@ -362,7 +369,8 @@ const renderAgentActivity = (data) => {
   if (!liveBox) return;
   if (!baselineAgentIds) {
     baselineAgentIds = new Set((data.agents || []).map((a) => a.id));
-    baselineForkIds = new Set((data.recentForks || []).map((f) => f.id));
+    baselineForkKeys = new Set((data.recentForks || []).map(forkKey));
+    baselineLiveVersion = typeof data.liveVersion === "number" ? data.liveVersion : null;
   }
   const pending = (data.pendingClaims || []).filter((c) => c.status === "pending");
   const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
@@ -379,11 +387,44 @@ const renderAgentActivity = (data) => {
     if (claimStatus) claimStatus.textContent = `Paired ${issuedMatch.agentName || "agent"}.`;
     if (mintBtn) mintBtn.textContent = "Pair another agent (one-time code)";
   }
-  const newForks = (data.recentForks || []).filter((f) => !baselineForkIds.has(f.id)).slice(0, 3);
+  const newForks = (data.recentForks || []).filter((f) => !baselineForkKeys.has(forkKey(f))).slice(0, 3);
   const shownForks = newForks.length ? newForks : (allAgents.length && data.recentForks?.length ? [data.recentForks[0]] : []);
+
+  if (baselineLiveVersion !== null && typeof data.liveVersion === "number" && data.liveVersion > baselineLiveVersion && !voiceActive && !refreshTimer) {
+    baselineLiveVersion = data.liveVersion;
+    copiedFromPage = false;
+    autoOpenNotice = { label: "New live version published — refreshing…" };
+    refreshTimer = setTimeout(() => { refreshTimer = 0; location.reload(); }, 800);
+  } else if (copiedFromPage && newForks.length && !voiceActive && !refreshTimer) {
+    const fresh = newForks[0];
+    baselineForkKeys.add(forkKey(fresh));
+    copiedFromPage = false;
+    const title = (fresh.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+    const who = fresh.agentName || "Your agent";
+    autoOpenNotice = { label: `${who} submitted ${title} — opening now…`, url: fresh.url };
+    refreshTimer = setTimeout(() => { refreshTimer = 0; location.assign(fresh.url); }, 1200);
+  }
 
   const nodes = [];
   let tone = "";
+  if (autoOpenNotice) {
+    tone = "working";
+    const p = document.createElement("p");
+    const dot = document.createElement("span");
+    dot.className = "live-dot working";
+    dot.setAttribute("aria-hidden", "true");
+    p.append(dot, autoOpenNotice.label, " ");
+    const stayBtn = document.createElement("button");
+    stayBtn.type = "button";
+    stayBtn.className = "inline-btn quiet";
+    stayBtn.textContent = "Stay here";
+    stayBtn.addEventListener("click", () => {
+      cancelAutoRefresh();
+      renderAgentActivity(data);
+    });
+    p.append(stayBtn);
+    nodes.push(p);
+  }
   for (const c of pending) {
     tone = tone || "pending";
     const p = document.createElement("p");

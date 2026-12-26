@@ -486,6 +486,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
     const activity = await store.accountActivity(user.id);
     return Response.json({
       now: activity.now,
+      liveVersion: activity.liveVersion,
       pendingClaims: activity.pendingClaims.map((c) => ({ ...c, approveUrl: `/_fabric/account?claim=${c.id}` })),
       issuedClaims: activity.issuedClaims,
       agents: activity.agents.map((a) => ({ ...a, working: Boolean((a.lastActionAt ?? a.lastUsed ?? a.at) && activity.now - (a.lastActionAt ?? a.lastUsed ?? a.at) < 120_000) })),

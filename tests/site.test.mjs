@@ -515,10 +515,17 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
   assert.match(created.id, UUID_RE);
   assert.equal(created.verified, true);
 
-  // Activity feed reflects the MCP fork action and recentForks entry.
+  // Activity feed reflects liveVersion, the MCP fork action, and recentForks revision (updated on fork edit).
   const afterAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.equal(afterAct.liveVersion, await live());
   assert.ok(afterAct.agents.some((a) => a.id === confirmed.agentId && a.lastAction === "Published a fork"));
-  assert.ok(afterAct.recentForks.some((f) => f.id === created.id && f.url === `/_fabric/try#change=${created.id}`));
+  const mcpForkEntry = afterAct.recentForks.find((f) => f.id === created.id && f.url === `/_fabric/try#change=${created.id}`);
+  assert.ok(mcpForkEntry);
+  assert.match(mcpForkEntry.revision, /^[0-9a-f]{64}$/);
+  await post(new URL(created.statusUrl).pathname, { note: "MCP fork v2", base: await live(), changes: heading("Anyone can plant", "MCP plant v2") }, { authorization: `Bearer ${confirmed.token}`, "content-type": "application/json" });
+  const afterEditAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  const updatedEntry = afterEditAct.recentForks.find((f) => f.id === created.id);
+  assert.ok(updatedEntry && updatedEntry.revision !== mcpForkEntry.revision);
 
   // Clean up paired agent token.
   assert.equal((await accountPost("agent-revoke", { agentId: confirmed.agentId }, { cookie: account })).status, 200);
