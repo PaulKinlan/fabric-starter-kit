@@ -57,7 +57,7 @@ export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes
 
 export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
 <p>Each opens in your browser, and can't reach this site or your data. Strangers made them, so don't type anything private there.</p>
-<ul class="list">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/try#change=${fork.id}">${title(fork.note)}</a> <span>${when(fork.at)}, <a href="/_fabric/changes/${fork.id}">its code</a></span></li>`).join("") || "<li>Nobody has made one yet.</li>"}</ul>`);
+<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/try#change=${fork.id}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, <a href="/_fabric/changes/${fork.id}">its code</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
 
 const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
 
@@ -161,27 +161,19 @@ ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
 };
 
-export const accountPage = (host: string, me: { name: string; passkeys: number } | null) => page("Your account", me ? `<h1>${escape(me.name)}</h1>
-<p>You're signed in at ${escape(host)}. <button id="leave">Sign out</button></p>
+export const accountPage = (host: string, me: { name: string; passkeys: number } | null) => page("Your account", me ? `<div class="top"><h1>${escape(me.name)}</h1> <p>Signed in at ${escape(host)} <button id="leave" class="quiet">Sign out</button></p></div>
 <p id="problem" role="alert"></p>
-<h2>Passkeys</h2>
-<p>${me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`}</p>
-<p><button id="another">Add a passkey</button></p>
-<h2>Your data</h2>
-<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
-<form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>
-<h2>Name</h2>
-<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>
-<h2>Privacy</h2>
-${privacy}
-<h2>Delete this account</h2>
-<form id="delete"><label class="check"><input type="checkbox" required> Delete my account and my data. This can't be undone.</label><button>Delete it</button></form>` : `<h1>Your account</h1>
+${section("passkeys", "Passkeys", `<p><button id="another">Add a passkey</button></p>`, me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`)}
+${section("data", "Your data", `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
+<form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`)}
+${section("name", "Name", `<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>`)}
+${section("privacy", "Privacy", privacy)}
+${section("remove", "Delete this account", `<form id="delete"><label class="check"><input type="checkbox" required> Delete my account and my data. This can't be undone.</label><button>Delete it</button></form>`)}` : `<h1>Your account</h1>
 <p>No password and no email address. Your phone or computer keeps a passkey, and opens it with your fingerprint, face or PIN.</p>
 <p id="problem" role="alert"></p>
-<div class="columns"><form id="make"><h2>New here</h2><label>Your name, as others will see it<input name="name" required maxlength="40" autocomplete="nickname"></label><button class="main">Make an account</button></form>
-<div><h2>Been here before</h2><p><button id="enter">Sign in with your passkey</button></p></div></div>
-<h2>Privacy</h2>
-${privacy}`, { script: "account.js" });
+<div class="columns"><form id="make" class="panel"><h2>New here</h2><label>Your name, as others will see it<input name="name" required maxlength="40" autocomplete="nickname"></label><button class="main">Make an account</button></form>
+<div class="panel"><h2>Been here before</h2><p><button id="enter">Sign in with your passkey</button></p></div></div>
+${section("privacy", "Privacy", privacy)}`, { script: "account.js" });
 
 export const signInPage = (access: boolean, { hasOwner, canSetUp }: { hasOwner: boolean; canSetUp: boolean }) => page("Owner", access
   ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"

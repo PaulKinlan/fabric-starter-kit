@@ -1,6 +1,6 @@
 // Puts what someone wants into the words for their agent, and copies them.
 const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
-want.addEventListener("input", () => { words.value = want.value.trim() ? start.replace("…", want.value.trim()) : start; said.textContent = ""; });
+want.addEventListener("input", () => { words.value = want.value.trim() ? start.replace("…", () => want.value.trim()) : start; said.textContent = ""; weave(want.value.trim()); });
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   words.select();
@@ -8,3 +8,35 @@ form.addEventListener("submit", async (event) => {
   const copied = await navigator.clipboard.writeText(words.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   said.textContent = copied ? "Copied. Paste it to your agent." : "Copy the selected words, and paste them to your agent.";
 });
+
+// Weaves a twill, one pixel for each crossing of two threads. The same words always give the same stripes, across and down.
+// kernel/browser/weave.js draws the list of forks the same way.
+const cloth = document.querySelector("#cloth"), dark = matchMedia("(prefers-color-scheme: dark)"), still = matchMedia("(prefers-reduced-motion: reduce)");
+const DYES = [[47, 63, 158], [168, 38, 58], [233, 185, 58], [31, 107, 84], [244, 241, 232], [26, 35, 64]];
+const stripes = (text) => {
+  if (!text) return dark.matches ? [[38, 49, 74]] : [[226, 230, 239]];
+  let seed = 2166136261;
+  for (const letter of text.toLowerCase()) seed = Math.imul(seed ^ letter.codePointAt(0), 16777619);
+  const next = (most) => { seed = Math.imul(seed ^ (seed >>> 15), 2246822519) + 1; return ((seed >>> 8) % most); };
+  const half = [];
+  for (let i = 0, last = -1; i < 6; i++) { let dye = next(DYES.length); if (dye === last) dye = (dye + 1) % DYES.length; last = dye; half.push(...Array(i % 2 ? 1 + next(4) : 6 + next(14)).fill(DYES[dye])); }
+  return [...half, ...half.toReversed()];
+};
+let shown = "", frame;
+const weave = (text, quick = still.matches) => {
+  shown = text;
+  cancelAnimationFrame(frame);
+  const wide = Math.ceil(cloth.clientWidth / 3), high = Math.ceil(cloth.clientHeight / 3), pen = cloth.getContext("2d"), threads = stripes(text);
+  if (cloth.width !== wide || cloth.height !== high) { cloth.width = wide; cloth.height = high; quick = true; }
+  const picture = pen.createImageData(wide, high);
+  for (let y = 0; y < high; y++) for (let x = 0; x < wide; x++) {
+    const over = (x + y) % 4 < 2, dye = threads[(over ? x : y) % threads.length], shade = over ? 1 : 0.9;
+    picture.data.set([dye[0] * shade, dye[1] * shade, dye[2] * shade, 255], (y * wide + x) * 4);
+  }
+  let row = quick ? high : 0;
+  const pass = () => { row = Math.min(high, row + 4); pen.putImageData(picture, 0, 0, 0, 0, wide, row); if (row < high) frame = requestAnimationFrame(pass); };
+  pass();
+};
+weave("");
+addEventListener("resize", () => weave(shown, true));
+dark.addEventListener("change", () => weave(shown, true));
