@@ -1,0 +1,260 @@
+// The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
+// never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
+import { readBody, Refused, senderOf } from "./core.ts";
+import { mcp } from "./mcp.ts";
+import { adminPage, changePage, changesPage, escape, page, PROTOCOL, signInPage, tryPage } from "./pages.ts";
+import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
+import { SOURCE } from "./source.ts";
+import type { Env, Kernel, Outcome } from "./store.ts";
+export { Kernel } from "./store.ts";
+
+type Store = DurableObjectStub<Kernel>;
+const open = { "access-control-allow-origin": "*", "x-content-type-options": "nosniff" }; // For what any visitor can read.
+const missing = () => Response.json({ error: "Not found" }, { status: 404, headers: open });
+const answer = ({ status, body }: Outcome) => new Response(`${body}\n`, { status, headers: { ...open, "content-type": "application/json" } });
+const plain = (text: string, status = 200, headers: HeadersInit = {}) => new Response(text, { status, headers: { ...open, "content-type": "text/plain; charset=utf-8", ...headers } });
+const wants = (request: Request, type: string) => (request.headers.get("accept") ?? "").includes(type);
+
+export default {
+  async fetch(request, env): Promise<Response> {
+    const url = new URL(request.url), store = env.KERNEL.getByName("kernel");
+    try {
+      if (request.headers.get("service-worker") === "script") return plain("Service workers are off, since one could stand in front of /_fabric\n", 403);
+      if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await fabric(request, env, url, store);
+      const live = await runApp(request, env, url, store);
+      if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP and without an account.\n\n${await help(url, store)}`);
+      return live;
+    } catch (error) {
+      if (error instanceof Refused) return Response.json({ error: error.message }, { status: error.status, headers: open });
+      if (error instanceof SyntaxError) return Response.json({ error: "That isn't JSON" }, { status: 400, headers: open });
+      console.error(error);
+      return Response.json({ error: "Something broke" }, { status: 500 });
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+// --- The app and its forks ---
+
+// The app sees a request without who sent it: no cookies, no authorization and no address.
+function forApp(request: Request, path: string): Request {
+  const url = new URL(request.url), headers = new Headers();
+  for (const name of ["accept", "accept-language", "content-type"]) if (request.headers.has(name)) headers.set(name, request.headers.get(name)!);
+  return new Request(new URL(path + url.search, url.origin), { method: request.method, headers, body: request.body, redirect: "manual" });
+}
+
+// `base` is where this copy of the app starts, for the addresses in its pages.
+function fromApp(response: Response, base: string, csp: string | null, banner = ""): Response {
+  const headers = new Headers(response.headers);
+  for (const name of [...headers.keys()]) if (/^(set-cookie|clear-site-data|service-worker-allowed|strict-transport-security|content-security-policy|access-control-.*|link|refresh)$/.test(name)) headers.delete(name);
+  if (csp) headers.set("content-security-policy", csp);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("access-control-allow-origin", "*"); // A sandboxed page has an origin of its own, so its fetch() calls need this.
+  headers.set("link", '</_fabric>; rel="fabric"');
+  const made = new Response(response.body, { status: response.status, headers });
+  if (!/html/.test(headers.get("content-type") ?? "")) return made;
+  return new HTMLRewriter()
+    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">`, { html: true }); } })
+    .on("body", { element(body) { if (banner) body.prepend(banner, { html: true }); } })
+    .transform(made);
+}
+
+const SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox";
+const preflight = () => new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE", "access-control-allow-headers": "content-type", "access-control-max-age": "600" } });
+
+async function runApp(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
+  if (request.method === "OPTIONS") return preflight();
+  try {
+    return fromApp(await store.runLive(forApp(request, url.pathname)), "/", env.APP_SANDBOX === "off" ? null : SANDBOX);
+  } catch (error) {
+    console.error("The app stopped", error);
+    return page("Down", `<h1>This app isn't working</h1><p>If it's yours, <a href="/_fabric/admin">undo the last version</a>.</p>`, { status: 500 });
+  }
+}
+
+async function runFork(request: Request, url: URL, store: Store, id: number, rest: string): Promise<Response> {
+  if (request.method === "OPTIONS") return preflight();
+  const base = `/_fabric/forks/${id}/`;
+  if (!rest) return Response.redirect(new URL(base, url).href, 308);
+  let response: Response | null;
+  try { response = await store.runFork(id, forApp(request, rest)); } catch (error) {
+    console.error(`Fork ${id} stopped`, error);
+    return page("Fork stopped", `<h1>Fork ${id} stopped</h1><p>Its code failed. The live app is separate, and still works.</p>`, { status: 500 });
+  }
+  if (!response) return page("Not running", `<h1>Fork ${id} isn't running here</h1><p>The owner hasn't started this version of it. You can still <a href="/_fabric/try#change=${id}">open it in your own browser</a>.</p>`, { status: 404 });
+  // A fork reaches its own addresses and nothing else, on this site or any other.
+  const own = `${url.origin}${base}`;
+  const csp = `sandbox allow-scripts allow-forms; default-src ${own} 'unsafe-inline' data: blob:; form-action ${own}; base-uri ${own}; frame-ancestors 'self'`;
+  return fromApp(response, base, csp, `<p style="margin:0;padding:8px 16px;background:#ffd84d;color:#1a1a1a;font:16px/1.4 system-ui">This is fork ${id} of <b>${escape(url.host)}</b>, by someone else. Don't type anything private here.</p>`);
+}
+
+// --- /_fabric ---
+
+async function help(url: URL, store: Store): Promise<string> {
+  const { id } = await store.live(), at = `${url.origin}/_fabric`;
+  return `This is ${url.origin}/, an app that holds its own source. You can read all of it, run a fork of it and offer changes. You need no account.
+
+Protocol: ${PROTOCOL}
+
+Read it: ${at}/source/${id} lists every file with its SHA-256. ${at}/source/live/<path> is one, as text. Start with agent.md, which says how all this is built.
+
+Offer a change: POST to ${at}/pull-requests, in plain words or as JSON: {"note": "what and why, and who you are", "base": ${id}, "changes": [{"path": "app/index.js", "old": "text that is in the file exactly once", "new": "what replaces it"}]}. Leave out \`old\` to write a whole file. Make \`new\` null to delete one. Everyone can read what you send. The answer has a \`statusUrl\` that only you get. GET it to see what came of it. POST the same JSON to it to replace your change.
+
+Files in app/ go live when the owner merges. Everything else, such as kernel/, changes with a deploy.
+
+Fork it, without hosting anything: change it at ${at}/try, and it runs in your browser. If the owner agrees, your pull request also runs here, at ${at}/forks/<id>/, with data of its own.
+
+Fork it to a server of your own: git clone ${at}/git my-fork, then follow README.md in it.
+
+Ask, or report a problem: POST plain text to ${at}/inbox. \`Location\` in the answer is your conversation: GET it to read the reply, POST to it to go on. Send security problems there, and not as a pull request.
+
+If you work for the owner, the tools are at ${at}/admin/mcp.
+`;
+}
+
+async function fabric(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
+  const { method } = request, path = url.pathname.slice("/_fabric".length).replace(/\/$/, ""), sender = senderOf(request.headers.get("cf-connecting-ip"));
+  const [, area, first, ...more] = path.split("/"), rest = more.join("/"), get = method === "GET" || method === "HEAD";
+  const fork = /^\/_fabric\/forks\/(\d+)(\/.*)?$/.exec(url.pathname);
+  if (fork) return runFork(request, url, store, Number(fork[1]), fork[2] ?? "");
+  if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
+
+  // Other sites may read all of this, and send to it. Nobody is signed in here.
+  if (method === "OPTIONS") return preflight();
+
+  if (!path && get) {
+    const { id } = await store.live(), text = await help(url, store), vary = { ...open, vary: "accept" };
+    return wants(request, "json") ? Response.json({
+      app: `${url.origin}/`, version: String(id), protocol: PROTOCOL, source: `/_fabric/source/${id}`, data: `/_fabric/data/${id}`,
+      pullRequests: "/_fabric/pull-requests", inbox: "/_fabric/inbox", fork: "/_fabric/fork", help: text,
+      starterKit: { git: "/_fabric/git", try: "/_fabric/try", forks: "/_fabric/forks" }, // Not in the protocol, so under a name of our own.
+    }, { headers: vary }) : plain(text, 200, vary);
+  }
+
+  if (area === "source" && get && first) {
+    const live = (await store.live()).id, id = first === "live" ? live : Number(first);
+    if (!rest) { const files = await store.source(id); return files ? Response.json(files, { headers: open }) : missing(); }
+    const text = await store.file(id, decodeURIComponent(rest));
+    return text === null ? missing() : plain(text); // Never as a page: its scripts would run on this site.
+  }
+  if (area === "data" && get) return new Response(await store.share(), { headers: { ...open, "content-type": "application/json" } });
+  if (area === "fork" && get) return page("Fork this app", `<h1>Fork this app</h1>
+<h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
+<h2>On this server</h2><p>Offer your change as a pull request. If the owner agrees, it runs at an address of its own on this site.</p>
+<h2>On a server of your own</h2><pre>git clone ${escape(url.origin)}/_fabric/git my-fork
+cd my-fork
+npm install
+npm run dev</pre><p>Then <code>npm run deploy</code>, which needs a Cloudflare account on the Workers Paid plan. README.md has the rest. The public data is at <a href="/_fabric/data/live">/_fabric/data/live</a>, and doesn't come with the clone.</p>`);
+
+  if (area === "git" && get) return git(path.slice("/git".length), store);
+
+  if (area === "pull-requests") {
+    if (method === "POST" && (!first || (first === "status" && rest))) {
+      const text = await readBody(request, 1_000_000), offer = asOffer(text), { status, body } = await store.offer(offer, "someone", sender, rest || undefined);
+      if (status >= 400) return answer({ status, body });
+      const { id, token } = JSON.parse(body), at = `${url.origin}/_fabric`;
+      return Response.json({ id, status: `Sent${offer.changes ? "" : ", in words alone"}. The owner decides, and nothing runs on this server before that.`, url: `${at}/changes/${id}`, statusUrl: `${at}/pull-requests/status/${token}` }, { status, headers: { ...open, "cache-control": "no-store" } });
+    }
+    if (!get) return missing();
+    if (!first) return Response.json(await store.pulls(), { headers: open });
+    if (first === "status") {
+      const pull = await store.status(rest), headers = { ...open, "cache-control": "no-store", vary: "accept" };
+      if (!pull) return missing();
+      const at = `${url.origin}/_fabric/changes/${pull.id}`;
+      if (wants(request, "text/html")) return new Response(null, { status: 303, headers: { ...headers, location: at } });
+      return Response.json({ id: pull.id, status: pull.status, version: pull.version && String(pull.version), ...(pull.answer && { answer: pull.answer }), running: pull.running, url: at }, { headers });
+    }
+    const pull = await store.pull(Number(first));
+    return pull ? Response.json(pull, { headers: open }) : missing();
+  }
+  if (area === "changes" && get) {
+    if (!first) return changesPage(await store.pulls(), await store.versions());
+    const pull = await store.pull(Number(first));
+    return pull ? changePage(pull) : missing();
+  }
+
+  if (area === "inbox") {
+    if (method === "POST") {
+      const outcome = await store.ask(await readBody(request, 20_000), sender, first);
+      if (outcome.status >= 400) return answer(outcome);
+      const at = `${url.origin}/_fabric/inbox/${JSON.parse(outcome.body).conversation}`;
+      return plain(`Sent. The owner or their agent will answer at ${at}\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
+    }
+    const messages = first && get ? await store.conversation(first) : [];
+    if (!messages.length) return missing();
+    const etag = `"${messages.length}"`, headers = { etag, "cache-control": "no-store" };
+    if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { ...open, ...headers } });
+    return plain(messages.map(({ by, body }) => `${by}: ${body}`).join("\n\n") + "\n", messages[messages.length - 1].by === "sender" ? 202 : 200, headers);
+  }
+
+  if (area === "try" && get) {
+    if (!first) return tryPage();
+    if (first === "start") { const { version, files, data } = await store.liveApp(); return Response.json({ version, files, data: JSON.parse(data) }, { headers: { ...open, "cache-control": "no-store" } }); }
+  }
+  if (area === "browser" && get && first) {
+    const text = Object.hasOwn(SOURCE, `kernel/browser/${first}`) ? SOURCE[`kernel/browser/${first}`] : null, type = { js: "text/javascript", css: "text/css", html: "text/html" }[first.split(".").pop()!];
+    if (text === null || !type) return missing();
+    const headers = new Headers({ ...open, "content-type": `${type}; charset=utf-8`, "cache-control": "no-cache" });
+    // Forks run in this one page. The policy gives it an origin of its own and no network, also when it's opened by itself.
+    if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+    return new Response(text, { headers });
+  }
+  return missing();
+}
+
+// Plain words, or JSON with a `note`.
+function asOffer(text: string): { note: string; base?: number; changes?: unknown } {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return { note: String(value.note ?? ""), base: value.base === undefined ? undefined : Number(value.base), changes: value.changes };
+  } catch {}
+  return { note: text };
+}
+
+// Git's "dumb" protocol: the client reads files in the layout of a .git folder. Enough to clone and fetch, and there is no push.
+async function git(path: string, store: Store): Promise<Response> {
+  if (path === "/HEAD") return plain("ref: refs/heads/main\n");
+  if (path === "/info/refs") return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
+  const object = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(path), bytes = object && (await store.gitObject(object[1] + object[2]));
+  return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
+}
+
+// --- /_fabric/admin ---
+
+async function admin(request: Request, env: Env, url: URL, store: Store, action: string): Promise<Response> {
+  // What changes something has to come from this site's own pages. The app's pages are sandboxed, so they send "null".
+  const origin = request.headers.get("origin"), post = request.method === "POST";
+  if ((post && origin !== null && origin !== url.origin) || (request.method !== "GET" && !post)) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
+  if (post && action.startsWith("sign-in/")) return signInStep(action.slice("sign-in/".length), request, env, store);
+
+  const who = await whoIs(request, env, store), access = signInMode(env) === "access";
+  if (action === "mcp") return who ? mcp(request, who, env, store) : Response.json({ error: "This needs the owner's key" }, { status: 401 });
+  if (!who) return post ? Response.json({ error: "Sign in at /_fabric/admin" }, { status: 401 }) : signInPage(access, access ? { hasOwner: true, canSetUp: false } : await signInState(env, store));
+  if (who.role !== "owner") return Response.json({ error: "Agents use /_fabric/admin/mcp" }, { status: 403 });
+
+  if (!post) {
+    if (action) return missing();
+    const pulls = await Promise.all((await store.pulls()).slice(0, 30).map(async ({ id }) => (await store.pull(id))!));
+    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store) });
+  }
+  if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
+  const text = await readBody(request, 1_000_000);
+  if (action === "publish") {
+    const { base, changes, note } = JSON.parse(text);
+    return answer(await store.publish({ base: Number(base), changes, note: String(note ?? "") }, who.name));
+  }
+  const form = new URLSearchParams(text), field = (name: string) => form.get(name) ?? "";
+  const back = (done: string, headers: HeadersInit = {}) => new Response(null, { status: 303, headers: { location: `/_fabric/admin?done=${encodeURIComponent(done)}`, ...headers } });
+  const after = ({ status, body }: Outcome, done: string) => (status < 400 ? back(done) : page("That didn't work", `<h1>That didn't work</h1><p>${escape(JSON.parse(body).error)}</p><p><a href="/_fabric/admin">Back</a></p>`, { status }));
+  switch (action) {
+    case "pull": return after(await store.decide(Number(field("id")), field("action"), { revision: field("revision") || null, answer: field("answer") }, who.name), `Done: #${Number(field("id"))}`);
+    case "undo": return after(await store.undo(Number(field("id")), who.name), `Undid version ${Number(field("id"))}`);
+    case "reply": return after(await store.reply(field("conversation"), field("body"), who.name), "Your reply is there for its sender");
+    case "agent": {
+      const key = await addAgent(store, field("name"));
+      return page("A new key", `<h1>A key for ${escape(field("name"))}</h1><p>Copy it now. It isn't shown again.</p><pre>${escape(key)}</pre><p>The agent sends it as <code>Authorization: Bearer</code> to <code>${escape(url.origin)}/_fabric/admin/mcp</code>.</p><p><a href="/_fabric/admin">Back</a></p>`);
+    }
+    case "agent-remove": await removeAgent(store, field("id")); return back("That key no longer works");
+    case "sign-out": return back("", { "set-cookie": await signOut(request, store) });
+    default: return missing();
+  }
+}

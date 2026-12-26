@@ -1,0 +1,71 @@
+// The page at /_fabric/try. It holds the edited files and hands them to fork.html, a sandboxed frame that runs them.
+// It never runs the code itself: this page is on the site's own origin, where the owner may be signed in.
+const form = document.querySelector("#edit"), frame = document.querySelector("#fork"), about = document.querySelector("#about");
+const { path, text, note } = form.elements;
+const say = (words) => { document.querySelector("#say").textContent = words; };
+const json = async (response) => {
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer;
+};
+const post = (address, body) => fetch(address, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) }).then(json);
+
+// A link to a fork carries its changes, compressed, after the #. Browsers don't send that part to the server.
+const through = async (stream, bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+const pack = async (value) => btoa(Array.from(await through(new CompressionStream("deflate-raw"), new TextEncoder().encode(JSON.stringify(value))), (byte) => String.fromCharCode(byte)).join("")).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const unpack = async (words) => JSON.parse(new TextDecoder().decode(await through(new DecompressionStream("deflate-raw"), Uint8Array.from(atob(words.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt()))));
+
+const live = await fetch("/_fabric/try/start").then(json);
+let files = { ...live.files };
+const hash = new URLSearchParams(location.hash.slice(1));
+try {
+  if (hash.has("change")) {
+    const change = await fetch(`/_fabric/pull-requests/${Number(hash.get("change"))}`, { headers: { accept: "application/json" } }).then(json);
+    if (!change.app) throw new Error("That one is only words, so there is nothing to run");
+    files = change.app;
+    about.textContent = `This is change ${change.id}, running inside your browser. The owner hasn't necessarily read it. It can't reach this site or your data.`;
+  } else if (hash.has("fork")) {
+    for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
+    about.textContent = "Someone sent you this fork. It runs inside your browser, and can't reach this site or your data.";
+  }
+} catch (error) { say(error.message); }
+
+const changes = () => [...new Set([...Object.keys(live.files), ...Object.keys(files)])].filter((name) => files[name] !== live.files[name]).map((name) => ({ path: name, new: files[name] ?? null }));
+const run = () => frame.contentWindow.postMessage({ files, data: live.data }, "*"); // It has no origin to name.
+
+const show = () => { text.value = files[path.value] ?? ""; };
+path.append(...Object.keys(files).sort().map((name) => new Option(name)));
+path.value = "app/index.js";
+show();
+path.addEventListener("change", show);
+text.addEventListener("input", () => { files[path.value] = text.value; });
+if (location.search === "?owner") document.querySelector("#publish").hidden = false;
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const what = event.submitter?.value ?? "run";
+  say("");
+  try {
+    if (what === "run") return run();
+    if (!changes().length) throw new Error("You haven't changed anything yet");
+    if (what === "link") {
+      const link = new URL(`/_fabric/try#fork=${await pack(Object.fromEntries(changes().map((change) => [change.path, change.new])))}`, location);
+      await navigator.clipboard.writeText(link);
+      return say(`Copied. The link holds the whole fork, ${link.href.length} characters.`);
+    }
+    if (what === "offer") {
+      if (!note.value.trim()) return note.focus(), say("Say what you changed first.");
+      const { url, statusUrl } = await post("/_fabric/pull-requests", { note: note.value, base: live.version, changes: changes() });
+      return document.querySelector("#say").replaceChildren("Sent. ", Object.assign(document.createElement("a"), { href: url, textContent: "See it" }), `. To change it later or follow it, keep this private address: ${statusUrl}`);
+    }
+    const { version } = await post("/_fabric/admin/publish", { note: note.value, base: live.version, changes: changes() });
+    location.assign(`/?version=${version}`);
+  } catch (error) { say(error.message); }
+});
+
+addEventListener("message", ({ source, data }) => {
+  if (source !== frame.contentWindow) return;
+  if (data === "ready") run();
+  else if (typeof data?.problem === "string") say(`The fork stopped: ${data.problem.slice(0, 500)}`);
+});
+frame.src = frame.src; // It may have loaded before this script listened.

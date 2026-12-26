@@ -1,0 +1,108 @@
+// The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
+import type { Message, Pull, Version } from "./store.ts";
+import type { Who } from "./sign-in.ts";
+
+export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
+export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
+
+export function page(title: string, body: string, options: { status?: number; script?: string; headers?: HeadersInit } = {}): Response {
+  const headers = new Headers(options.headers);
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${escape(title)}</title>
+<link rel="fabric" href="/_fabric">
+<link rel="stylesheet" href="/_fabric/browser/style.css">
+${options.script ? `<script type="module" src="/_fabric/browser/${options.script}"></script>` : ""}
+</head>
+<body>
+<nav><a href="/">Back to the app</a> <a href="/_fabric/try">Try a change</a> <a href="/_fabric/changes">Changes</a> <a href="/_fabric/admin">Owner</a></nav>
+<main>
+${body}
+</main>
+</body>
+</html>`, { status: options.status ?? 200, headers });
+}
+
+const state = (pull: Pull) => (pull.status === "merged" ? `merged in version ${pull.version}` : pull.status);
+const title = (note: string) => escape(note.trim().split("\n")[0].slice(0, 120) || "No note");
+
+export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes", `<h1>Changes and forks</h1>
+<p>Anyone can offer a change. Each one is also a fork: open it in your browser without asking anyone. If the owner agrees, it runs here with data of its own.</p>
+<ul class="list">${pulls.map((pull) => `<li><a href="/_fabric/changes/${pull.id}">#${pull.id} ${title(pull.note)}</a> <span>${state(pull)}${pull.running ? ", running" : ""}</span></li>`).join("") || "<li>Nobody has offered a change yet.</li>"}</ul>
+<h2>Versions</h2>
+<p>This app keeps its own history. To take all of it with you: <code>git clone</code> this site's <code>/_fabric/git</code>.</p>
+<ul class="list">${versions.map((version) => `<li>${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
+
+const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
+
+export const changePage = (pull: Pull & { diff: Record<string, string> }) => page(`Change ${pull.id}`, `<h1>#${pull.id} ${title(pull.note)}</h1>
+<p>${state(pull)}. From ${escape(pull.by)}, ${when(pull.at)}, for version ${pull.base}.</p>
+${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
+<div class="words">${escape(pull.note)}</div>
+${pull.words ? "" : `<p class="actions"><a class="button" href="/_fabric/try#change=${pull.id}">Open this fork in your browser</a>${pull.running ? ` <a class="button" href="/_fabric/forks/${pull.id}/">Open the fork running here</a>` : ""}</p>
+${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
+${diffs(pull.diff)}`);
+
+const button = (name: string, value: string, label: string, kind = "") => `<button name="${name}" value="${value}"${kind && ` class="${kind}"`}>${label}</button>`;
+
+export interface AdminView {
+  who: Who; access: boolean; done: string; pulls: (Pull & { diff: Record<string, string> })[]; versions: Version[];
+  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[];
+}
+export const adminPage = ({ who, access, done, pulls, versions, inbox, agents }: AdminView) => page("Owner", `<h1>Owner</h1>
+<form method="post" action="/_fabric/admin/sign-out" class="actions"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a href="/cdn-cgi/access/logout">Sign out</a>` : `<button>Sign out</button>`}</form>
+${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
+<p class="actions"><a class="button" href="/_fabric/try?owner">Edit the app</a></p>
+<h2>Pull requests</h2>
+${pulls.map((pull) => `<details${pull.status === "open" ? " open" : ""}><summary>#${pull.id} ${title(pull.note)} <span>${state(pull)}${pull.running ? ", running" : ""}</span></summary>
+<div class="words">${escape(pull.note)}</div>
+${pull.deployOnly.length ? `<p>${escape(pull.deployOnly.join(", "))} can only change with a deploy. Take the change into your repository, then mark this as accepted.</p>` : ""}
+${pull.words ? "" : `<p><a href="/_fabric/try#change=${pull.id}">Open it in your browser</a>${pull.running ? `, or <a href="/_fabric/forks/${pull.id}/">as it runs here</a>` : ""}</p>`}
+${diffs(pull.diff)}
+<form method="post" action="/_fabric/admin/pull"><input type="hidden" name="id" value="${pull.id}"><input type="hidden" name="revision" value="${escape(pull.revision ?? "")}">
+${pull.status === "open" ? `<label>Answer, which everyone can read (optional)<textarea name="answer" rows="2"></textarea></label><div class="actions">${pull.words || pull.deployOnly.length ? "" : button("action", "merge", "Merge", "main")} ${pull.words ? "" : pull.running ? button("action", "stop", "Stop the fork") : button("action", "run", "Run as a fork")} ${button("action", "accept", "Mark as accepted")} ${button("action", "close", "Close")}</div>` : pull.status === "merged" ? "" : `<div class="actions">${button("action", "reopen", "Reopen")}</div>`}
+</form></details>`).join("") || "<p>None yet.</p>"}
+<h2>Inbox</h2>
+${inbox.map(({ conversation, waiting, messages }) => `<details${waiting ? " open" : ""}><summary>${title(messages[0].body)} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
+${messages.map((message) => `<div class="words"><strong>${escape(message.by)}</strong> ${when(message.at)}\n${escape(message.body)}</div>`).join("")}
+<form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`).join("") || "<p>No messages yet.</p>"}
+<h2>Versions</h2>
+<ul class="list">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo">${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo") : ""}</form></li>`).join("")}</ul>
+<h2>Your agents</h2>
+${access ? "<p>Agents use the Access service token, at <code>/_fabric/admin/mcp</code>.</p>" : `<p>An agent with a key can use the tools at <code>/_fabric/admin/mcp</code>: read, answer, close and make forks.</p>
+<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove">${escape(agent.name)} <span>since ${when(agent.at)}</span> ${button("id", agent.id, "Take the key back")}</form></li>`).join("")}</ul>
+<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60"></label><button>Make a key</button></form>`}`);
+
+export const signInPage = (access: boolean, { hasOwner, canSetUp }: { hasOwner: boolean; canSetUp: boolean }) => page("Owner", access
+  ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
+  : `<h1>Owner</h1>
+${hasOwner ? `<p><button id="sign-in" class="main">Sign in with a passkey</button></p>` : ""}
+${canSetUp ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
+<label>Setup code<input name="code" type="password" required autocomplete="off"></label>
+${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" required maxlength="40" autocomplete="nickname"></label>`}
+<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
+<p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js" });
+
+export const tryPage = () => page("Try a change", `<h1>Try a change</h1>
+<p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p>
+<div class="bench">
+<form id="edit">
+<label>File <select name="path"></select></label>
+<label>Code <textarea name="text" rows="18" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+<div class="actions"><button class="main" name="do" value="run">Run it</button> <button name="do" value="link">Copy a link to this fork</button></div>
+<label>What did you change, and why?<input name="note" maxlength="200"></label>
+<div class="actions"><button name="do" value="offer">Offer it as a pull request</button> <button name="do" value="publish" id="publish" hidden>Publish it now</button></div>
+<p id="say" role="status"></p>
+</form>
+<iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms" src="/_fabric/browser/fork.html"></iframe>
+</div>`, { script: "try.js" });

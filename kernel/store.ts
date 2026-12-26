@@ -1,0 +1,374 @@
+// The one Durable Object. It keeps every version of the source, the pull requests, the inbox and the owner's sign-in, and it runs the
+// app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
+import { DurableObject } from "cloudflare:workers";
+import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { SOURCE } from "./source.ts";
+
+export interface Env {
+  KERNEL: DurableObjectNamespace<Kernel>;
+  LOADER: WorkerLoader;
+  APP_SANDBOX?: string;
+  AGENTS_MAY_PUBLISH?: string;
+  SETUP_CODE?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+}
+
+export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
+export interface Pull {
+  id: number; base: number; note: string; status: "open" | "merged" | "accepted" | "closed"; answer: string | null; version: number | null;
+  by: string; at: number; words: boolean; revision: string | null; running: boolean; deployOnly: string[];
+}
+type PullRow = Omit<Pull, "words" | "running" | "deployOnly"> & { files: string | null; allowed: string | null; seeded: number; token: string };
+export interface Message { by: string; body: string; at: number }
+export interface Outcome { status: number; body: string }
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS files (hash TEXT PRIMARY KEY, body TEXT NOT NULL, git TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+  CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY, files TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, commit_id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS pulls (id INTEGER PRIMARY KEY AUTOINCREMENT, base INTEGER NOT NULL, files TEXT, revision TEXT, note TEXT NOT NULL, by TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
+  CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);`;
+
+// What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
+const HARNESS = 1;
+const START = `import { DurableObject } from "cloudflare:workers";
+import app from "./index.js";
+export class App extends DurableObject {
+  store = {
+    get: async (key) => this.ctx.storage.kv.get(key),
+    put: async (key, value) => void this.ctx.storage.kv.put(key, value),
+    delete: async (key) => void this.ctx.storage.kv.delete(key),
+    list: async (prefix = "") => [...this.ctx.storage.kv.list({ prefix })],
+  };
+  fetch(request) { return app.fetch(request, { store: this.store }); }
+  async share() { return JSON.stringify(await app.share?.({ store: this.store }) ?? {}); }
+  async seed(data) { await app.seed?.(JSON.parse(data), { store: this.store }); }
+}`;
+type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void> };
+
+const DAY = 86_400_000;
+const biggestFile = 500_000;
+
+export class Kernel extends DurableObject<Env> {
+  private running = new Map<string, string>(); // facet -> the code it has
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(schema);
+      await this.takeDeploy();
+    });
+  }
+
+  private rows<T>(query: string, ...args: SqlStorageValue[]): T[] { return this.ctx.storage.sql.exec(query, ...args).toArray() as T[]; }
+
+  // A deploy brings the first version of the app, and after that only the files outside app/. Nobody's published work is overwritten.
+  private async takeDeploy() {
+    const live = this.liveOrNone(), files: Files = live ? Object.fromEntries(Object.entries(this.filesOf(live.id)).filter(([path]) => inApp(path))) : {};
+    for (const [path, body] of Object.entries(SOURCE)) if (!live || !inApp(path)) files[path] = await this.keep(body);
+    if (!live || (await revisionOf(files)) !== (await revisionOf(this.filesOf(live.id)))) await this.add(files, live?.id ?? null, live ? "Deployed a new kernel" : "The first version", "deploy");
+  }
+
+  // --- Source and versions ---
+
+  private liveOrNone() { return this.rows<Version>("SELECT id, note, by, at, commit_id FROM versions ORDER BY id DESC LIMIT 1")[0]; }
+  live(): Version { return this.liveOrNone(); }
+  versions(): Version[] { return this.rows("SELECT id, note, by, at, commit_id FROM versions ORDER BY id DESC LIMIT 200"); }
+
+  private filesOf(id: number): Files {
+    const [row] = this.rows<{ files: string }>("SELECT files FROM versions WHERE id = ?", id);
+    if (!row) throw new Refused(404, `There is no version ${id}`);
+    return JSON.parse(row.files);
+  }
+  private text(hash: string): string { return this.rows<{ body: string }>("SELECT body FROM files WHERE hash = ?", hash)[0].body; }
+
+  source(id: number): Files | null { try { return this.filesOf(id); } catch { return null; } }
+  file(id: number, path: string): string | null {
+    const files = this.source(id);
+    return files && Object.hasOwn(files, path) ? this.text(files[path]) : null;
+  }
+
+  private async keep(body: string): Promise<string> {
+    if (body.length > biggestFile) throw new Refused(413, "A file can be up to 500 KB");
+    const hash = await sha256(body);
+    if (!this.rows("SELECT 1 FROM files WHERE hash = ?", hash).length) {
+      const blob = await gitObject("blob", new TextEncoder().encode(body));
+      this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", blob.id, blob.bytes as unknown as ArrayBuffer);
+      this.rows("INSERT OR IGNORE INTO files VALUES (?, ?, ?)", hash, body, blob.id);
+    }
+    return hash;
+  }
+
+  // The only place that makes a version. `base` is the version its author saw, so nobody overwrites what they haven't seen.
+  private async add(files: Files, base: number | null, note: string, by: string): Promise<number> {
+    const live = this.liveOrNone(), at = Date.now();
+    const sorted: Files = Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const blobs = Object.fromEntries(Object.entries(sorted).map(([path, hash]) => [path, this.rows<{ git: string }>("SELECT git FROM files WHERE hash = ?", hash)[0].git]));
+    const trees = await gitTrees(blobs), commit = await gitCommit({ tree: trees[trees.length - 1].id, parent: live?.commit_id ?? null, by, note, at });
+    // Nothing below waits, so no other version can come in between.
+    if ((this.liveOrNone()?.id ?? null) !== base) throw new Refused(409, "Someone published a newer version. Look at it, then try again");
+    for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
+    const id = (base ?? 0) + 1;
+    this.rows("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)", id, JSON.stringify(sorted), note, by, at, commit.id);
+    return id;
+  }
+
+  // Changes that the running site can take: only to app/, and only code that answers.
+  private async publishFiles(files: Files, base: number, note: string, by: string): Promise<number> {
+    const before = this.filesOf(base), changed = differing(before, files), fixed = changed.filter((path) => !inApp(path));
+    if (!changed.length) throw new Refused(409, "That changes nothing in the live version");
+    if (fixed.length) throw new Refused(409, `${fixed.join(", ")} can only change with a deploy. Put the change in the repository you deploy from, then mark this as accepted`);
+    await this.tryOut(files);
+    return this.add(files, base, note, by);
+  }
+
+  publish(input: { base: number; changes: unknown; note: string }, by: string): Promise<Outcome> {
+    return outcome(async () => {
+      const files = await this.withChanges(input.base, input.changes);
+      return { version: await this.publishFiles(files, input.base, line(input.note) || "Edited", by) };
+    });
+  }
+
+  undo(id: number, by: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!(id > 1)) throw new Refused(400, "The first version can't be undone");
+      const live = this.live().id, files = await this.merged(this.filesOf(id), this.filesOf(live), this.filesOf(id - 1));
+      return { version: await this.publishFiles(files, live, `Undid version ${id}`, by) };
+    });
+  }
+
+  private async withChanges(base: number, value: unknown): Promise<Files> {
+    const changes = readChanges(value), files = { ...this.filesOf(base) };
+    const texts = new Map(changes.filter(({ path }) => Object.hasOwn(files, path)).map(({ path }) => [path, this.text(files[path])]));
+    for (const [path, text] of applyChanges(changes, texts)) if (text === null) delete files[path]; else files[path] = await this.keep(text);
+    return files;
+  }
+
+  // Three-way: what `theirs` did to `base`, done to `ours`.
+  private async merged(base: Files, ours: Files, theirs: Files): Promise<Files> {
+    const files = { ...ours }, conflicts: string[] = [];
+    for (const path of differing(base, theirs)) {
+      const [was, mine, other] = [base, ours, theirs].map((side) => (Object.hasOwn(side, path) ? side[path] : null));
+      if (mine === other) continue;
+      if (mine === was) { if (other === null) delete files[path]; else files[path] = other; continue; }
+      const text = was && mine && other ? mergeText(this.text(was), this.text(mine), this.text(other)) : null;
+      if (text === null) conflicts.push(path); else files[path] = await this.keep(text);
+    }
+    if (conflicts.length) throw new Refused(409, `The live version changed the same lines of ${conflicts.join(", ")}`);
+    return files;
+  }
+
+  // --- Git, read only ---
+
+  gitRefs(): string {
+    const versions = this.versions();
+    return [`${versions[0].commit_id}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
+  }
+  gitObject(id: string): ArrayBuffer | null {
+    // This has the text of open pull requests too. Those are public already.
+    return this.rows<{ bytes: ArrayBuffer }>("SELECT bytes FROM objects WHERE id = ?", id)[0]?.bytes ?? null;
+  }
+
+  // --- Pull requests, which are also the forks that this server can run ---
+
+  private pullRow(id: number): PullRow {
+    const [row] = this.rows<PullRow>("SELECT * FROM pulls WHERE id = ?", id);
+    if (!row) throw new Refused(404, `There is no pull request ${id}`);
+    return row;
+  }
+  private shown({ files, allowed, seeded, token, ...row }: PullRow): Pull {
+    const theirs = files && (JSON.parse(files) as Files);
+    return { ...row, words: !files, running: row.status === "open" && Boolean(allowed) && allowed === row.revision, deployOnly: theirs ? differing(this.filesOf(row.base), theirs).filter((path) => !inApp(path)) : [] };
+  }
+
+  pulls(): Pull[] { return this.rows<PullRow>("SELECT * FROM pulls ORDER BY status = 'open' DESC, id DESC LIMIT 100").map((row) => this.shown(row)); }
+
+  pull(id: number): (Pull & { diff: Record<string, string>; app: Record<string, string> | null }) | null {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    const before = this.filesOf(row.base), after = row.files ? (JSON.parse(row.files) as Files) : before, read = (side: Files, path: string) => (Object.hasOwn(side, path) ? this.text(side[path]) : null);
+    return {
+      ...this.shown(row),
+      diff: Object.fromEntries(differing(before, after).map((path) => [path, diffText(read(before, path), read(after, path))])),
+      app: row.files ? this.appText(after) : null,
+    };
+  }
+
+  private appText(files: Files) { return Object.fromEntries(Object.keys(files).filter(inApp).map((path) => [path, this.text(files[path])])); }
+  // What /_fabric/try starts from.
+  async liveApp() { const { id } = this.live(); return { version: id, files: this.appText(this.filesOf(id)), data: await this.share() }; }
+
+  // `token` belongs to whoever sent it. With one, this replaces the change they sent before, and the new code waits for the owner again.
+  offer(input: { base?: number; changes?: unknown; note: string }, by: string, sender: string, token?: string): Promise<Outcome> {
+    return outcome(async () => {
+      const mine = token ? this.rows<PullRow>("SELECT * FROM pulls WHERE token = ?", token)[0] : undefined;
+      if (token && !mine) throw new Refused(404, "No such pull request");
+      if (mine && mine.status !== "open") throw new Refused(409, `This pull request is ${mine.status}`);
+      this.limit("pull", sender, 20, 200);
+      const note = input.note.trim().slice(0, 10_000), base = Number(input.base ?? this.live().id);
+      if (!note && !input.changes) throw new Refused(400, "Say what should change");
+      this.filesOf(base);
+      const files = input.changes ? await this.withChanges(base, input.changes) : null, revision = files && (await revisionOf(files));
+      // The owner's own forks need nobody's permission. They run in the same sandbox as any other.
+      const allowed = by === "someone" ? null : revision;
+      if (mine) {
+        this.rows("UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ? WHERE id = ?", base, files && JSON.stringify(files), revision, note || mine.note, allowed, mine.id);
+        return { id: mine.id, token };
+      }
+      const secret = crypto.randomUUID();
+      const [{ id }] = this.rows<{ id: number }>("INSERT INTO pulls (base, files, revision, note, by, allowed, token, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id", base, files && JSON.stringify(files), revision, note, by, allowed, secret, Date.now());
+      return { id, token: secret };
+    }, 201);
+  }
+
+  status(token: string): Pull | null {
+    const [row] = this.rows<PullRow>("SELECT * FROM pulls WHERE token = ?", token);
+    return row ? this.shown(row) : null;
+  }
+
+  // `revision` is the code the owner looked at. If its author sent something else meanwhile, nothing happens.
+  decide(id: number, action: string, input: { revision?: string | null; answer?: string }, by: string): Promise<Outcome> {
+    return outcome(async () => {
+      const row = this.pullRow(id), answer = input.answer?.trim().slice(0, 2000) || null;
+      const same = () => { if ((input.revision ?? null) !== row.revision) throw new Refused(409, "The code changed since you looked at it. Look again"); };
+      if (row.status !== "open" && action !== "reopen") throw new Refused(409, `This pull request is ${row.status}`);
+      if (action === "merge") {
+        same();
+        if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to merge");
+        const live = this.live().id, files = await this.merged(this.filesOf(row.base), this.filesOf(live), JSON.parse(row.files));
+        const version = await this.publishFiles(files, live, `Merged #${id}: ${line(row.note)}`, by);
+        this.rows("UPDATE pulls SET status = 'merged', version = ?, answer = ?, allowed = NULL WHERE id = ?", version, answer, id);
+        this.drop(`fork-${id}`);
+        return { version };
+      }
+      if (action === "run") {
+        same();
+        if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to run");
+        this.rows("UPDATE pulls SET allowed = revision WHERE id = ?", id);
+      } else if (action === "stop") this.rows("UPDATE pulls SET allowed = NULL WHERE id = ?", id);
+      else if (action === "close" || action === "accept") {
+        this.rows("UPDATE pulls SET status = ?, answer = ?, allowed = NULL, seeded = 0 WHERE id = ?", action === "close" ? "closed" : "accepted", answer, id);
+        this.drop(`fork-${id}`);
+      } else if (action === "reopen" && row.status !== "merged") this.rows("UPDATE pulls SET status = 'open', answer = NULL WHERE id = ?", id);
+      else throw new Refused(400, "That can't be done");
+      return { ok: true };
+    });
+  }
+
+  // --- Running the app's code ---
+
+  // The code gets no bindings, no secrets and no network. Its only way to keep something is its own facet's database.
+  private facet(name: string, files: Files, code: string, limits: { cpuMs: number; subRequests: number }): AppStub {
+    const key = `${HARNESS}-${limits.cpuMs}-${code}`;
+    if (this.running.get(name) !== key) {
+      if (this.running.has(name)) this.ctx.facets.abort(name, new Error("The code changed"));
+      this.running.set(name, key);
+    }
+    return this.ctx.facets.get(name, () => {
+      const modules: Record<string, string | { text: string } | { js: string }> = { "__start.js": { js: START } };
+      for (const path of Object.keys(files).filter(inApp)) modules[path.slice(APP.length)] = /\.js$/.test(path) ? { js: this.text(files[path]) } : { text: this.text(files[path]) };
+      const worker = this.env.LOADER.get(key, () => ({ compatibilityDate: "2026-12-01", mainModule: "__start.js", modules, env: {}, globalOutbound: null, limits }) as never);
+      return { class: worker.getDurableObjectClass("App") };
+    }) as unknown as AppStub;
+  }
+  private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); }
+
+  private async liveFacet() {
+    const files = this.filesOf(this.live().id);
+    return this.facet("live", files, await codeOf(files), { cpuMs: 100, subRequests: 10 });
+  }
+  async runLive(request: Request): Promise<Response> { return (await this.liveFacet()).fetch(request); }
+
+  // What the app says a copy may have. The app decides, so this is public.
+  async share(): Promise<string> {
+    try { return await (await this.liveFacet()).share(); } catch (error) { console.error("share", error); return "{}"; }
+  }
+
+  async runFork(id: number, request: Request): Promise<Response | null> {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    if (!this.shown(row).running) return null;
+    const files = JSON.parse(row.files!) as Files, app = this.facet(`fork-${id}`, files, await codeOf(files), { cpuMs: 50, subRequests: 5 });
+    if (!row.seeded) {
+      this.rows("UPDATE pulls SET seeded = 1 WHERE id = ?", id); // First, so that two visitors at once don't both fill it.
+      await app.seed(await this.share());
+    }
+    return app.fetch(request);
+  }
+
+  // New code has to answer on a copy of the public data before it goes live. The copy goes afterwards.
+  private async tryOut(files: Files) {
+    if (!Object.hasOwn(files, `${APP}index.js`)) throw new Refused(422, "The app needs app/index.js");
+    const name = `try-${crypto.randomUUID()}`;
+    try {
+      const app = this.facet(name, files, await codeOf(files), { cpuMs: 50, subRequests: 5 });
+      await app.seed(await this.share());
+      const answer = await app.fetch(new Request("https://try.invalid/"));
+      await answer.arrayBuffer();
+      if (answer.status >= 500) throw new Error(`its front page answers ${answer.status}`);
+    } catch (error) {
+      throw new Refused(422, `The new code doesn't work, so the live version stays: ${error instanceof Error ? error.message : error}`);
+    } finally { this.drop(name); }
+  }
+
+  // --- Inbox ---
+
+  ask(body: string, sender: string, conversation?: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!body.trim()) throw new Refused(400, "Write something");
+      if (conversation && !this.rows("SELECT 1 FROM messages WHERE conversation = ?", conversation).length) throw new Refused(404, "No such conversation");
+      this.limit("inbox", sender, 20, 200);
+      const id = conversation ?? crypto.randomUUID();
+      this.rows("INSERT INTO messages (conversation, by, body, at) VALUES (?, 'sender', ?, ?)", id, body.trim(), Date.now());
+      return { conversation: id };
+    }, 201);
+  }
+  conversation(id: string): Message[] { return this.rows("SELECT by, body, at FROM messages WHERE conversation = ? ORDER BY id", id); }
+  inbox(): { conversation: string; waiting: boolean; messages: Message[] }[] {
+    return this.rows<{ conversation: string }>("SELECT conversation FROM messages GROUP BY conversation ORDER BY max(id) DESC LIMIT 100").map(({ conversation }) => {
+      const messages = this.conversation(conversation);
+      return { conversation, waiting: messages[messages.length - 1].by === "sender", messages };
+    });
+  }
+  reply(conversation: string, body: string, by: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!body.trim()) throw new Refused(400, "Write something");
+      if (!this.conversation(conversation).length) throw new Refused(404, "No such conversation");
+      this.rows("INSERT INTO messages (conversation, by, body, at) VALUES (?, ?, ?, ?)", conversation, by, body.trim().slice(0, 10_000), Date.now());
+      return { ok: true };
+    });
+  }
+
+  // --- For kernel/sign-in.ts ---
+
+  limit(what: string, sender: string, each: number, all: number) {
+    const after = Date.now() - DAY;
+    this.rows("DELETE FROM tries WHERE at < ?", after);
+    const [{ mine, total }] = this.rows<{ mine: number; total: number }>("SELECT count(*) FILTER (WHERE sender = ?) AS mine, count(*) AS total FROM tries WHERE what = ?", sender, what);
+    if (mine >= each || total >= all) throw new Refused(429, "That's enough for today. Try again tomorrow");
+    this.rows("INSERT INTO tries VALUES (?, ?, ?)", what, sender, Date.now());
+  }
+  tryLimit(what: string, sender: string, each: number, all: number): boolean { try { this.limit(what, sender, each, all); return true; } catch { return false; } }
+  async getSetting(key: string): Promise<string | null> { return (await this.ctx.storage.get<string>(`sign-in:${key}`)) ?? null; }
+  async putSetting(key: string, value: string) { await this.ctx.storage.put(`sign-in:${key}`, value); }
+  // Gives a value once, for challenges.
+  async takeSetting(key: string): Promise<string | null> { const value = await this.getSetting(key); await this.ctx.storage.delete(`sign-in:${key}`); return value; }
+}
+
+const differing = (a: Files, b: Files) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((path) => (Object.hasOwn(a, path) ? a[path] : null) !== (Object.hasOwn(b, path) ? b[path] : null)).sort();
+const revisionOf = (files: Files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
+const codeOf = (files: Files) => revisionOf(Object.fromEntries(Object.entries(files).filter(([path]) => inApp(path))));
+const line = (text: string) => (text ?? "").trim().split("\n")[0].slice(0, 120);
+
+// An error that crosses to the Worker loses its status, so results travel as values.
+async function outcome(work: () => Promise<unknown>, good = 200): Promise<Outcome> {
+  try { return { status: good, body: JSON.stringify(await work()) }; } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    return { status: error.status, body: JSON.stringify({ error: error.message }) };
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fabric-starter-kit",
+  "main": "kernel/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Branch previews would run a branch's kernel, with its bindings, for anyone with the address. Forks run inside the app instead.
+  "preview_urls": false,
+  // Copies the repository's own files into the Worker, so that it can publish them.
+  "build": { "command": "node scripts/bundle-source.mjs", "watch_dir": ["app", "kernel/browser"] },
+  "vars": {
+    // "off" lets the live app use cookies, localStorage and service workers. Its code could then act as the owner. See agent.md.
+    "APP_SANDBOX": "on",
+    // "yes" lets the owner's agents merge, publish, undo and start a stranger's fork. They read strangers' words, so think first.
+    "AGENTS_MAY_PUBLISH": "no"
+  },
+  // Runs the app's code, live and in forks. Needs the Workers Paid plan when deployed. `wrangler dev` is free.
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": { "bindings": [{ "name": "KERNEL", "class_name": "Kernel" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Kernel"] }],
+  "observability": { "enabled": true }
+}

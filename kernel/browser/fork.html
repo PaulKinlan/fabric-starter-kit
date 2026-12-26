@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>A fork</title>
+<style>html, body, iframe { margin: 0; width: 100%; height: 100%; border: 0; display: block }</style>
+<script type="module">
+// Runs a fork's server code and its pages, all in this frame. The server sends it with a Content-Security-Policy that gives it an origin
+// of its own and no network, so what runs here can't reach the site, its cookies or anything else.
+const frame = document.body.appendChild(document.createElement("iframe"));
+frame.title = "The fork's page";
+let app, store;
+
+// The same `store` that the kernel gives the app, in memory.
+const createStore = () => {
+  const kept = new Map();
+  return {
+    get: async (key) => structuredClone(kept.get(key)),
+    put: async (key, value) => void kept.set(key, structuredClone(value)),
+    delete: async (key) => void kept.delete(key),
+    list: async (prefix = "") => [...kept].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, value]) => [key, structuredClone(value)]),
+  };
+};
+
+// Each file becomes a module at a data: address, the ones it imports first.
+const load = (files) => {
+  const made = new Map(), busy = new Set();
+  const module = (path) => {
+    if (made.has(path)) return made.get(path);
+    if (!Object.hasOwn(files, path)) throw new Error(`There is no ${path}`);
+    if (busy.has(path)) throw new Error(`${path} imports itself through another file, which only works on the server`);
+    busy.add(path);
+    const code = path.endsWith(".js")
+      ? files[path].replace(/(\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.{1,2}\/[^"']+)\2/g, (all, before, quote, to) => `${before}${quote}${module(new URL(to, `file:///${path}`).pathname.slice(1))}${quote}`)
+      : `export default ${JSON.stringify(files[path])}`;
+    const address = `data:text/javascript;charset=utf-8,${encodeURIComponent(code).replaceAll("'", "%27")}`;
+    made.set(path, address);
+    return address;
+  };
+  return import(module("app/index.js"));
+};
+
+const ask = (path, options = {}) => app.fetch(new Request(new URL(path, "https://fork.invalid/"), options), { store });
+const asData = async (response) => {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return `data:${response.headers.get("content-type") ?? "text/plain"};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
+};
+
+// What a page needs to send its links, forms and fetch() calls here, since there is no server behind it.
+const inPage = `(() => {
+  const ask = (message) => new Promise((resolve) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = ({ data }) => resolve(data); parent.postMessage(message, "*", [port2]); });
+  const here = (address) => address !== null && !/^([a-z][a-z0-9+.-]*:|\\/|#)/i.test(address);
+  addEventListener("click", (event) => { const link = event.target.closest?.("a[href]"); if (!link || event.defaultPrevented) return; const to = link.getAttribute("href"); if (to.startsWith("#")) return; event.preventDefault(); if (here(to)) ask({ go: to, method: "GET" }); });
+  addEventListener("submit", (event) => { if (event.defaultPrevented) return; event.preventDefault(); const form = event.target, fields = new URLSearchParams(new FormData(form, event.submitter)).toString(), to = form.getAttribute("action") ?? ""; if (!here(to || "./")) return;
+    if (form.method === "post") ask({ go: to, method: "POST", body: fields, type: "application/x-www-form-urlencoded" }); else ask({ go: to.split("?")[0] + "?" + fields, method: "GET" }); });
+  window.fetch = async (to, { method = "GET", body, headers } = {}) => { const { status, bytes, type } = await ask({ fetch: String(to), method, body: body === undefined ? undefined : await new Response(body).text(), type: new Headers(headers).get("content-type") ?? "text/plain" }); return new Response(status === 204 ? null : bytes, { status, headers: { "content-type": type } }); };
+})()`;
+
+const visit = async (path, options) => {
+  let response = await ask(path, options);
+  for (let more = 5; more && response.status >= 300 && response.status < 400 && response.headers.has("location"); more--) response = await ask(response.headers.get("location"));
+  if (!/html/.test(response.headers.get("content-type"))) return void (frame.srcdoc = `<pre>${(await response.text()).replace(/[&<]/g, (c) => `&#${c.charCodeAt()};`)}</pre>`);
+  const page = new DOMParser().parseFromString(await response.text(), "text/html");
+  for (const element of page.querySelectorAll("link[rel=stylesheet][href], script[src], img[src]")) {
+    const name = element.hasAttribute("href") ? "href" : "src", to = element.getAttribute(name);
+    if (!/^([a-z][a-z0-9+.-]*:|\/)/i.test(to)) element.setAttribute(name, await asData(await ask(to)));
+  }
+  page.head.prepend(Object.assign(page.createElement("script"), { textContent: inPage }));
+  frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
+};
+
+const problem = (error) => parent.postMessage({ problem: String(error?.message ?? error) }, "*");
+addEventListener("message", async ({ source, data, ports: [port] }) => {
+  try {
+    if (source === parent && data.files) {
+      store = createStore();
+      ({ default: app } = await load(data.files));
+      await app.seed?.(data.data, { store });
+      await visit("");
+    } else if (source === frame.contentWindow && app) {
+      const options = { method: data.method, ...(data.body !== undefined && data.method !== "GET" && { body: data.body, headers: { "content-type": data.type } }) };
+      if (typeof data.go === "string") return void await visit(data.go, options);
+      const response = await ask(data.fetch, options);
+      port.postMessage({ status: response.status, bytes: await response.arrayBuffer(), type: response.headers.get("content-type") ?? "text/plain" });
+    }
+  } catch (error) { problem(error); }
+});
+parent.postMessage("ready", "*");
+</script>
+</html>
