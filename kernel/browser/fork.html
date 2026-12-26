@@ -39,7 +39,8 @@ const load = (files) => {
   return import(module("app/index.js"));
 };
 
-const ask = (path, options = {}) => app.fetch(new Request(new URL(path, "https://fork.invalid/"), options), { store });
+// The site's real address, so that an app can show it. Nothing is asked there: the app answers.
+const ask = (path, options = {}) => app.fetch(new Request(new URL(path, location.origin), options), { store });
 const asData = async (response) => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   return `data:${response.headers.get("content-type") ?? "text/plain"};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;

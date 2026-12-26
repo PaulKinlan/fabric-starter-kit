@@ -16,7 +16,7 @@ export interface Env {
 
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
 export interface Pull {
-  id: number; base: number; note: string; status: "open" | "merged" | "accepted" | "closed"; answer: string | null; version: number | null;
+  id: number; kind: "pull" | "fork"; base: number; note: string; status: "open" | "merged" | "accepted" | "closed"; answer: string | null; version: number | null;
   by: string; at: number; words: boolean; revision: string | null; running: boolean; deployOnly: string[];
 }
 type PullRow = Omit<Pull, "words" | "running" | "deployOnly"> & { files: string | null; allowed: string | null; seeded: number; token: string };
@@ -28,7 +28,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
   CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY, files TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, commit_id TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS pulls (id INTEGER PRIMARY KEY AUTOINCREMENT, base INTEGER NOT NULL, files TEXT, revision TEXT, note TEXT NOT NULL, by TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL);
+    status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'pull');
   CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
@@ -61,17 +62,23 @@ export class Kernel extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(schema);
+      // For a database from before there were forks that nobody means to merge.
+      if (!this.rows("SELECT 1 FROM pragma_table_info('pulls') WHERE name = 'kind'").length) this.rows("ALTER TABLE pulls ADD COLUMN kind TEXT NOT NULL DEFAULT 'pull'");
       await this.takeDeploy();
     });
   }
 
   private rows<T>(query: string, ...args: SqlStorageValue[]): T[] { return this.ctx.storage.sql.exec(query, ...args).toArray() as T[]; }
 
-  // A deploy brings the first version of the app, and after that only the files outside app/. Nobody's published work is overwritten.
+  // A deploy brings the app until someone changes it here, and after that only the files outside app/. Nobody's published work is
+  // overwritten: what is live has to be exactly the app that a deploy brought last.
   private async takeDeploy() {
-    const live = this.liveOrNone(), files: Files = live ? Object.fromEntries(Object.entries(this.filesOf(live.id)).filter(([path]) => inApp(path))) : {};
-    for (const [path, body] of Object.entries(SOURCE)) if (!live || !inApp(path)) files[path] = await this.keep(body);
-    if (!live || (await revisionOf(files)) !== (await revisionOf(this.filesOf(live.id)))) await this.add(files, live?.id ?? null, live ? "Deployed a new kernel" : "The first version", "deploy");
+    const live = this.liveOrNone(), last = live && (this.ctx.storage.kv.get<string>("deployed-app") ?? (await codeOf(this.filesOf(1))));
+    const ours = !live || (await codeOf(this.filesOf(live.id))) === last;
+    const files: Files = ours ? {} : Object.fromEntries(Object.entries(this.filesOf(live.id)).filter(([path]) => inApp(path)));
+    for (const [path, body] of Object.entries(SOURCE)) if (ours || !inApp(path)) files[path] = await this.keep(body);
+    if (ours) this.ctx.storage.kv.put("deployed-app", await codeOf(files));
+    if (!live || (await revisionOf(files)) !== (await revisionOf(this.filesOf(live.id)))) await this.add(files, live?.id ?? null, live ? "Deployed" : "The first version", "deploy");
   }
 
   // --- Source and versions ---
@@ -186,7 +193,7 @@ export class Kernel extends DurableObject<Env> {
     return { ...row, words: !files, running: row.status === "open" && Boolean(allowed) && allowed === row.revision, deployOnly: theirs ? differing(this.filesOf(row.base), theirs).filter((path) => !inApp(path)) : [] };
   }
 
-  pulls(): Pull[] { return this.rows<PullRow>("SELECT * FROM pulls ORDER BY status = 'open' DESC, id DESC LIMIT 100").map((row) => this.shown(row)); }
+  pulls(kind: Pull["kind"] = "pull"): Pull[] { return this.rows<PullRow>("SELECT * FROM pulls WHERE kind = ? ORDER BY status = 'open' DESC, id DESC LIMIT 100", kind).map((row) => this.shown(row)); }
 
   pull(id: number): (Pull & { diff: Record<string, string>; app: Record<string, string> | null }) | null {
     let row: PullRow;
@@ -204,13 +211,14 @@ export class Kernel extends DurableObject<Env> {
   async liveApp() { const { id } = this.live(); return { version: id, files: this.appText(this.filesOf(id)), data: await this.share() }; }
 
   // `token` belongs to whoever sent it. With one, this replaces the change they sent before, and the new code waits for the owner again.
-  offer(input: { base?: number; changes?: unknown; note: string }, by: string, sender: string, token?: string): Promise<Outcome> {
+  offer(input: { base?: number; changes?: unknown; note: string; kind?: Pull["kind"] }, by: string, sender: string, token?: string): Promise<Outcome> {
     return outcome(async () => {
       const mine = token ? this.rows<PullRow>("SELECT * FROM pulls WHERE token = ?", token)[0] : undefined;
       if (token && !mine) throw new Refused(404, "No such pull request");
       if (mine && mine.status !== "open") throw new Refused(409, `This pull request is ${mine.status}`);
       this.limit("pull", sender, 20, 200);
       const note = input.note.trim().slice(0, 10_000), base = Number(input.base ?? this.live().id);
+      if (input.kind === "fork" && !input.changes) throw new Refused(400, "A fork needs `changes`");
       if (!note && !input.changes) throw new Refused(400, "Say what should change");
       this.filesOf(base);
       const files = input.changes ? await this.withChanges(base, input.changes) : null, revision = files && (await revisionOf(files));
@@ -221,7 +229,7 @@ export class Kernel extends DurableObject<Env> {
         return { id: mine.id, token };
       }
       const secret = crypto.randomUUID();
-      const [{ id }] = this.rows<{ id: number }>("INSERT INTO pulls (base, files, revision, note, by, allowed, token, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id", base, files && JSON.stringify(files), revision, note, by, allowed, secret, Date.now());
+      const [{ id }] = this.rows<{ id: number }>("INSERT INTO pulls (base, files, revision, note, by, allowed, token, at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id", base, files && JSON.stringify(files), revision, note, by, allowed, secret, Date.now(), input.kind ?? "pull");
       return { id, token: secret };
     }, 201);
   }

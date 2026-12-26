@@ -2,7 +2,7 @@
 
 This file is for a coding agent. It says how to build a site that publishes its own source, takes changes from anyone, runs forks, and has an owner who decides. Such a site speaks the Fabric protocol: https://fabric.stevekrouse.com/protocol. Read that page first. It is short, and it wins where this file disagrees.
 
-This repository is a working example. If you are starting something new, copy it and replace `app/`. If you are adding Fabric to a site that exists, read "The ideas", then "Adding it to an existing site".
+This repository is that site with nothing in it yet: `app/` is a blank page. If you are starting something new, start here, before there is an app. Sharing, forking and history are hard to add later, and free from the first line. If a person sent you to a running site to build something, read "Making an app for someone". If you are adding Fabric to a site that exists, read "The ideas", then "Adding it to an existing site".
 
 ## The ideas
 
@@ -15,7 +15,7 @@ This repository is a working example. If you are starting something new, copy it
 | `app/` | the site's own database | merge, publish and undo, live at once |
 | everything else | the repository you deploy from | a deploy |
 
-Never let both write the same file. If a deploy also wrote `app/`, it would silently erase what the owner merged on the site. Here, a deploy brings `app/` only when the database is empty.
+Never let both write the same file. If a deploy also wrote `app/`, it would silently erase what the owner merged on the site. Here, a deploy brings `app/` only until someone changes the app on the site.
 
 **3. The history belongs to the site, and anyone can take it away.** Every version is also a Git commit, and the site is a Git remote: `git clone https://<site>`. Git asks for `/info/refs?service=git-upload-pack`, and the kernel sends that to `/_fabric/git`. So one address is enough to give to a person, a browser or an agent. That holds the kernel too, so a clone is a complete site that can be deployed. GitHub is then a mirror or a backup, and nothing depends on it.
 
@@ -30,6 +30,17 @@ Never let both write the same file. If a deploy also wrote `app/`, it would sile
 | Independent, `git clone` | the forker's server | nobody | whatever they bring |
 
 **6. Reading is open, running is not.** Anyone can read the source and send a change. Nothing they send runs on the server until the owner agrees to that exact code. If its author then changes it, the owner has to agree again.
+
+## Making an app for someone
+
+The person gave you a site's address and said what they want. You need no account.
+
+1. Write the app as files in `app/`, under the rules below. `examples/garden/` is a small one.
+2. `POST /_fabric/forks` with the files. `/_fabric` has the exact form. You get `url`, which runs the app in the browser of whoever opens it, and `statusUrl`, which lets you replace the code. Give the person `url` early, and change the app while they look at it.
+3. Everyone can read what you send. Put nothing private in it.
+4. In a browser each visitor has data of their own, and it is gone on reload. Say so. When the person wants data that lasts, or that people share, help them make a site of their own: "Starting a new site". Ask before you deploy, since it uses their account.
+
+The site that comes out has this file, its own `/_fabric` and its own forks. So the next person can send an agent there.
 
 ## Rules for `app/`
 
@@ -50,7 +61,7 @@ An agent that knows only the address of the site has to be able to find everythi
 
 - Every page: the header `Link: </_fabric>; rel="fabric"`, or the same as a `<link>`.
 - `/llms.txt`: what `/_fabric` does, in plain words.
-- `/_fabric`: plain words by default, JSON for `Accept: application/json`, with `Vary: Accept`. Say how to read, change, fork and ask, with whole addresses and an example that works when it is pasted.
+- `/_fabric`: plain words by default, and first what to do for an agent that was sent here to build something. JSON for `Accept: application/json`, with `Vary: Accept`. Say how to read, change, fork and ask, with whole addresses and an example that works when it is pasted.
 - `AGENTS.md` in the source: how the code is arranged. Coding tools look for that name. Keep one such file, and no copy under another name.
 - Both link to the protocol. JSON names that aren't in the protocol go under one name of your own, here `starterKit`, so that they never clash with a later version of it.
 
@@ -90,7 +101,8 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 
 | File | What it does |
 | --- | --- |
-| `app/` | the app. Replace this |
+| `app/` | the app. A blank page until you replace it |
+| `examples/garden/` | a small app that uses all the rules. The tests run on it |
 | `kernel/worker.ts` | addresses and headers |
 | `kernel/store.ts` | versions, pull requests, forks, inbox, and running the app |
 | `kernel/core.ts` | changes, merges, diffs and Git objects, with no storage |
@@ -106,17 +118,15 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 
 1. Copy the repository: `git clone https://<site> my-site`, or from GitHub. If someone gave you only an address and said to fork it, this is what they meant. Change `name` in `wrangler.jsonc` and in `package.json`.
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
-3. Replace `app/` with what the person wants, under the rules above. Keep a visible link to `/_fabric/try` or `/_fabric/changes`, and one to the protocol.
+3. Replace `app/` with what the person wants, under the rules above. Keep a visible link to `/_fabric/try` or `/_fabric/fork`, and one to the protocol.
 4. Ask the person what a stranger may read. The source and `share()` are both public.
-5. `npm run types && npm run typecheck && npm test`. Tests that name words from the starter's page need the new words.
+5. `npm run types && npm run typecheck && npm test`. The tests use `examples/garden/`, so they also pass with your app.
 6. `npm run deploy`, set the secret with `npx wrangler secret put SETUP_CODE`, and have the person open `/_fabric/admin` to make their passkey.
 7. `npm run check -- https://<site>/`. Then send a pull request and a message by hand, and see that both reach the owner page.
 
-Before the first deploy, delete `.wrangler/` if you changed `app/`: the local site keeps the version it already has.
-
 ## Working on a live site
 
-- **To change the app**, change it on the site. As the owner's agent, use `make_fork` and give the person its address. A commit to `app/` in the repository does nothing to a site that already runs.
+- **To change the app**, change it on the site. As the owner's agent, use `make_fork` and give the person its address. Once the app was changed on the site, a commit to `app/` in the repository does nothing.
 - **To change the kernel**, change the repository and deploy. The site records the new kernel as a version of its own.
 - **To bring the repository up to date**: `git fetch https://<site> main`, then `git checkout FETCH_HEAD -- app`.
 - **When the app is broken**: undo at `/_fabric/admin`.

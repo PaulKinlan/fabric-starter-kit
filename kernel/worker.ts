@@ -2,7 +2,7 @@
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
 import { readBody, Refused, senderOf } from "./core.ts";
 import { mcp } from "./mcp.ts";
-import { adminPage, changePage, changesPage, escape, page, PROTOCOL, signInPage, tryPage } from "./pages.ts";
+import { adminPage, changePage, changesPage, escape, forksPage, page, PROTOCOL, signInPage, tryPage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { SOURCE } from "./source.ts";
 import type { Env, Kernel, Outcome } from "./store.ts";
@@ -97,13 +97,22 @@ async function help(url: URL, store: Store): Promise<string> {
 
 Protocol: ${PROTOCOL}
 
+If someone sent you here to build something, do this:
+
+1. Read ${at}/source/live/AGENTS.md. "Rules for \`app/\`" says what an app here can use. ${at}/source/live/examples/garden/index.js is a small one.
+2. Write the whole app as files in app/, starting with app/index.js. Take away the files in app/ that yours doesn't use.
+3. POST it to ${at}/forks as JSON: {"note": "what this is, in one line", "base": ${id}, "changes": [{"path": "app/index.js", "new": "the whole file"}, {"path": "app/copy.txt", "new": null}]}. You need no account. Everyone can read what you send, so put nothing private or secret in it.
+4. Give the person \`url\` from the answer. It runs the app at once, in the browser of whoever opens it. What people put into it there is gone when they reload.
+5. To change it, POST the same JSON with new code to \`statusUrl\`. \`url\` stays the same. Keep \`statusUrl\` to yourself.
+6. When they want to keep it, with data that lasts and an address of its own: git clone ${url.origin} my-app, put your files in its app/, and follow "Starting a new site" in its AGENTS.md. Ask before you deploy, since it needs their Cloudflare account.
+
 Read it: ${at}/source/${id} lists every file with its SHA-256. ${at}/source/live/<path> is one, as text. Start with AGENTS.md, which says how all this is built.
 
 Offer a change: POST to ${at}/pull-requests, in plain words or as JSON: {"note": "what and why, and who you are", "base": ${id}, "changes": [{"path": "app/index.js", "old": "text that is in the file exactly once", "new": "what replaces it"}]}. Leave out \`old\` to write a whole file. Make \`new\` null to delete one. Everyone can read what you send. The answer has a \`statusUrl\` that only you get. GET it to see what came of it. POST the same JSON to it to replace your change.
 
 Files in app/ go live when the owner merges. Everything else, such as kernel/, changes with a deploy.
 
-Fork it, without hosting anything: change it at ${at}/try, and it runs in your browser. If the owner agrees, your pull request also runs here, at ${at}/forks/<id>/, with data of its own.
+Fork it, without hosting anything: change it at ${at}/try, and it runs in your browser. ${at}/forks lists what others made. If the owner agrees, your pull request also runs here, at ${at}/forks/<id>/, with data of its own.
 
 Fork it to a server of your own: git clone ${url.origin} my-fork, then follow AGENTS.md in it. It says how to turn the copy into a site of its own.
 
@@ -150,12 +159,20 @@ npm run dev</pre><p>Then <code>npm run deploy</code>, which needs a Cloudflare a
 
   if (area === "git" && get) return git(path.slice("/git".length), store);
 
-  if (area === "pull-requests") {
+  if (area === "forks" && !first && get) {
+    const forks = await store.pulls("fork");
+    return wants(request, "text/html") ? forksPage(forks) : Response.json(forks.map((fork) => ({ ...fork, url: `${url.origin}/_fabric/try#change=${fork.id}` })), { headers: { ...open, vary: "accept" } });
+  }
+
+  // The same thing twice. A pull request is a fork that its author wants in the live app.
+  if (area === "pull-requests" || (area === "forks" && !first && method === "POST")) {
     if (method === "POST" && (!first || (first === "status" && rest))) {
-      const text = await readBody(request, 1_000_000), offer = asOffer(text), { status, body } = await store.offer(offer, "someone", sender, rest || undefined);
+      const kind = area === "forks" ? "fork" as const : "pull" as const;
+      const text = await readBody(request, 1_000_000), offer = { ...asOffer(text), kind }, { status, body } = await store.offer(offer, "someone", sender, rest || undefined);
       if (status >= 400) return answer({ status, body });
-      const { id, token } = JSON.parse(body), at = `${url.origin}/_fabric`;
-      return Response.json({ id, status: `Sent${offer.changes ? "" : ", in words alone"}. The owner decides, and nothing runs on this server before that.`, url: `${at}/changes/${id}`, statusUrl: `${at}/pull-requests/status/${token}` }, { status, headers: { ...open, "cache-control": "no-store" } });
+      const { id, token } = JSON.parse(body), at = `${url.origin}/_fabric`, statusUrl = `${at}/pull-requests/status/${token}`, runs = `${at}/try#change=${id}`;
+      if (kind === "fork") return Response.json({ id, status: "It runs at `url`, in the browser of whoever opens it. POST to `statusUrl` to change it.", url: runs, page: `${at}/changes/${id}`, statusUrl }, { status, headers: { ...open, "cache-control": "no-store" } });
+      return Response.json({ id, status: `Sent${offer.changes ? "" : ", in words alone"}. The owner decides, and nothing runs on this server before that.`, url: `${at}/changes/${id}`, ...(offer.changes ? { tryUrl: runs } : {}), statusUrl }, { status, headers: { ...open, "cache-control": "no-store" } });
     }
     if (!get) return missing();
     if (!first) return Response.json(await store.pulls(), { headers: open });
@@ -236,8 +253,8 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
 
   if (!post) {
     if (action) return missing();
-    const pulls = await Promise.all((await store.pulls()).slice(0, 30).map(async ({ id }) => (await store.pull(id))!));
-    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store) });
+    const [pulls, forks] = await Promise.all((await Promise.all([store.pulls(), store.pulls("fork")])).map((some) => Promise.all(some.slice(0, 30).map(async ({ id }) => (await store.pull(id))!))));
+    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store) });
   }
   if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
   const text = await readBody(request, 1_000_000);

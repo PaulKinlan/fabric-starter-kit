@@ -1,16 +1,18 @@
 # Fabric starter kit
 
-A small site that holds its own source. Anyone can read it, fork it and send a change back, and the owner merges with a button. It follows the [Fabric protocol](https://fabric.stevekrouse.com/protocol) by Steve Krouse.
+A blank page to start a shareable app from. The site holds its own source and history, anyone can fork it or send a change back, and the owner merges with a button. It follows the [Fabric protocol](https://fabric.stevekrouse.com/protocol) by Steve Krouse.
 
-**[AGENTS.md](AGENTS.md)** is the main thing here. Give it to a coding agent and ask for a site. It explains the ideas, the rules and the mistakes to avoid. The rest is an example that works.
+Sharing and forking are hard to add to an app later. So start with them, and put the app in second.
 
-## Start from a site
+## Send your agent
 
-The address of any site made with this kit is all an agent needs:
+Tell it what you want:
 
-> Fork https://fabric-starter-kit.kinlan-test.workers.dev and build me a …
+> Go to https://fabric-starter-kit.kinlan-test.workers.dev and follow what it says there. Build me …
 
-Or do it yourself: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-site`.
+It gives you a link where the app runs, without an account. When you want to keep the app, it takes a copy of the whole site to your own server: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-app`. That copy can do all of this too.
+
+**[AGENTS.md](AGENTS.md)** is what the agent reads. It explains the ideas, the rules and the mistakes to avoid.
 
 ## Try it
 
@@ -24,6 +26,8 @@ npm run dev
 
 On the web, connect this repository to Cloudflare under Workers & Pages, or run `npm run deploy`. It needs the Workers Paid plan, because it runs code that isn't part of the deploy. Then add a secret named `SETUP_CODE`, with at least 12 random characters.
 
+For a small app to try things on, start with `APP_FOLDER=examples/garden npm run dev`.
+
 Then:
 
 1. Open `/_fabric/try`, change something and run it. That fork is inside your browser, and nobody else sees it.
@@ -36,7 +40,7 @@ Then:
 
 ## Where the code lives
 
-`app/` lives in the site. After the first deploy, change it there: a commit to `app/` here does nothing to a site that already runs. Everything else lives in this repository, and changes with a deploy.
+`app/` lives in the site. A deploy brings it until someone changes the app on the site. From then on, change it there: a commit to `app/` here does nothing. Everything else lives in this repository, and changes with a deploy.
 
 ## Check it
 

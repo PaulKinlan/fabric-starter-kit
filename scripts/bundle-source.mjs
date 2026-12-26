@@ -2,7 +2,8 @@
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
-const folders = ["app", "kernel", "scripts", "tests"];
+const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
+const folders = ["app", "examples", "kernel", "scripts", "tests"];
 const files = [".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"];
 for (const folder of folders)
   for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
@@ -10,11 +11,13 @@ for (const folder of folders)
 
 const source = {};
 for (const path of files.filter((path) => path !== "kernel/source.ts").sort()) {
+  if (path.startsWith("app/") && app !== "app") continue;
   const bytes = readFileSync(path), text = bytes.toString("utf8");
   if (!Buffer.from(text).equals(bytes)) throw new Error(`${path} isn't text. The starter only publishes text.`);
   source[path] = text;
+  if (app !== "app" && path.startsWith(`${app}/`)) source[`app${path.slice(app.length)}`] = text;
 }
-const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const SOURCE: Record<string, string> = ${JSON.stringify(source, null, 1)};\n`;
+const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const SOURCE: Record<string, string> = ${JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`;
 let before = "";
 try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}
 if (before !== made) writeFileSync("kernel/source.ts", made); // Writing it anyway would restart `wrangler dev` forever.

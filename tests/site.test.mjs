@@ -12,7 +12,7 @@ const folder = mkdtempSync(join(tmpdir(), "fabric-"));
 let server, cookie, agent;
 
 before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore" });
+  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
   for (let i = 0; i < 90; i++) {
     if (await fetch(`${site}/_fabric`).then((r) => r.ok, () => false)) return;
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -67,7 +67,7 @@ test("the site is a Git remote", () => {
   const into = join(folder, "clone");
   execFileSync("git", ["clone", "-q", site, into]);
   execFileSync("git", ["-C", into, "fsck", "--strict"], { stdio: "pipe" });
-  assert.equal(readFileSync(join(into, "app/index.js"), "utf8"), readFileSync("app/index.js", "utf8"));
+  assert.equal(readFileSync(join(into, "app/index.js"), "utf8"), readFileSync("examples/garden/index.js", "utf8"));
 });
 
 test("nobody gets in without the setup code or the passkey", async () => {
@@ -178,6 +178,23 @@ test("the inbox carries a conversation", async () => {
   assert.equal((await get(at, { "if-none-match": answered.headers.get("etag") })).status, 304);
   const page = await (await get("/_fabric/admin", { cookie })).text();
   assert.ok(page.includes("&#60;b&#62;on") && !page.includes("<b>on"));
+});
+
+test("an agent without an account makes an app from the blank page", async () => {
+  const blank = ["index.js", "page.html", "style.css", "copy.txt"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
+  const sent = await post("/_fabric/forks", { note: "A blank page", changes: blank }), made = await sent.json();
+  assert.equal(sent.status, 201);
+  assert.equal(made.url, `${site}/_fabric/try#change=${made.id}`);
+  assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
+  assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
+  assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));
+  assert.match(await (await get("/_fabric/forks", { accept: "text/html" })).text(), /A blank page/);
+  assert.equal((await get(`/_fabric/forks/${made.id}/`)).status, 404, "it doesn't run on the server");
+  const again = await (await post(new URL(made.statusUrl).pathname, { note: "Still blank", changes: blank })).json();
+  assert.equal(again.id, made.id);
+  assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
+  assert.ok((await (await get("/")).text()).includes(`Go to ${site} and follow`));
+  assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
 });
 
 test("a key that was taken back and a session that ended don't work", async () => {
