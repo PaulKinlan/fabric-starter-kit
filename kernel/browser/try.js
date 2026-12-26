@@ -28,7 +28,7 @@ const visiting = (name) => {
   const editBtn = document.querySelector("#edit-it");
   editBtn.addEventListener("click", () => {
     const alone = bench.classList.toggle("alone");
-    editBtn.textContent = alone ? "Edit code" : "Hide code";
+    editBtn.textContent = alone ? "Fork & edit code" : "Hide code";
     if (!alone) text.focus({ preventScroll: true });
   });
   document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
@@ -46,6 +46,79 @@ gitCopy?.addEventListener("click", async () => {
   const ok = await navigator.clipboard.writeText(gitUrlInput.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   gitCopy.textContent = ok ? "Copied" : "Select & copy";
   setTimeout(() => { gitCopy.textContent = "Copy git clone"; }, 2000);
+});
+
+const importToggle = document.querySelector("#import-toggle"), importPanel = document.querySelector("#import-panel");
+const importJson = document.querySelector("#import-json"), importLoad = document.querySelector("#import-load");
+const importClose = document.querySelector("#import-close"), importStatus = document.querySelector("#import-status");
+const setImportOpen = (open) => {
+  if (!importPanel || !importToggle) return;
+  importPanel.hidden = !open;
+  importToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) importJson?.focus({ preventScroll: true });
+};
+importToggle?.addEventListener("click", () => setImportOpen(importPanel.hidden));
+importClose?.addEventListener("click", () => setImportOpen(false));
+
+const isAppPath = (p) => typeof p === "string" && p.startsWith("app/") && !p.includes("..") && !p.includes("\\");
+const applyBundle = (raw) => {
+  const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object");
+  const nextFiles = { ...live.files };
+  let applied = 0;
+  if (Array.isArray(parsed.changes)) {
+    for (const ch of parsed.changes) {
+      if (!ch || !isAppPath(ch.path)) throw new Error(`Invalid app path: ${ch?.path}`);
+      if (ch.new === null) {
+        delete nextFiles[ch.path];
+      } else if (typeof ch.new === "string") {
+        if (typeof ch.old === "string" && Object.hasOwn(nextFiles, ch.path)) {
+          const idx = nextFiles[ch.path].indexOf(ch.old);
+          if (idx === -1) throw new Error(`Text to replace not found in ${ch.path}`);
+          nextFiles[ch.path] = nextFiles[ch.path].slice(0, idx) + ch.new + nextFiles[ch.path].slice(idx + ch.old.length);
+        } else {
+          nextFiles[ch.path] = ch.new;
+        }
+      } else {
+        throw new Error(`Change for ${ch.path} needs a string or null "new" value`);
+      }
+      applied++;
+    }
+    if (typeof parsed.note === "string") note.value = parsed.note.slice(0, 200);
+  } else {
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!isAppPath(k)) continue;
+      if (v === null) delete nextFiles[k];
+      else if (typeof v === "string") nextFiles[k] = v;
+      else continue;
+      applied++;
+    }
+  }
+  if (!applied) throw new Error("No app/ files found in that JSON bundle");
+  files = nextFiles;
+  visited = "";
+  setGit(location.origin, "Clone the base app with Git (publish fork to get a fork Git URL)");
+  bench.classList.remove("alone");
+  const editBtn = document.querySelector("#edit-it");
+  if (editBtn) editBtn.textContent = "Hide code";
+  renderFileList();
+  const pick = Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "";
+  if (pick) selectFile(pick);
+  run();
+  return applied;
+};
+
+importLoad?.addEventListener("click", () => {
+  if (!importStatus) return;
+  importStatus.textContent = "";
+  try {
+    const count = applyBundle(importJson.value);
+    importStatus.textContent = `Loaded ${count} file ${count === 1 ? "change" : "changes"}.`;
+    say(`Loaded ${count} file ${count === 1 ? "change" : "changes"} from JSON bundle.`);
+    setImportOpen(false);
+  } catch (error) {
+    importStatus.textContent = error.message;
+  }
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,6 +143,11 @@ try {
     for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
     setGit(location.origin, "Clone the base app with Git (save as a fork to get a fork Git URL)");
     visiting("A fork");
+  } else if (hash.has("fork-json")) {
+    applyBundle(hash.get("fork-json"));
+    visiting(note.value.trim() || "Imported fork");
+  } else if (hash.has("import")) {
+    setImportOpen(true);
   }
 } catch (error) { say(error.message); }
 
@@ -188,6 +266,26 @@ form.addEventListener("submit", async (event) => {
       const link = new URL(`/_fabric/try#fork=${await pack(Object.fromEntries(changes().map((change) => [change.path, change.new])))}`, location);
       await navigator.clipboard.writeText(link);
       return say(`Copied. The link holds the whole fork, ${link.href.length} characters.`);
+    }
+    if (what === "fork") {
+      if (!note.value.trim()) return note.focus(), say("Give your fork a short name first.");
+      const response = await fetch("/_fabric/forks", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
+      const body = await response.json();
+      if (response.status === 401) {
+        return document.querySelector("#say").replaceChildren(
+          body.error + " ",
+          Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
+        );
+      }
+      if (!response.ok) throw new Error(body.error);
+      if (body.gitUrl) setGit(body.gitUrl, "Clone this fork with Git");
+      return document.querySelector("#say").replaceChildren(
+        "Published fork. ",
+        Object.assign(document.createElement("a"), { href: body.url, textContent: "Open fork" }),
+        " · ",
+        Object.assign(document.createElement("a"), { href: body.page, textContent: "View code" }),
+        `. Keep this private statusUrl to update it: ${body.statusUrl}`,
+      );
     }
     if (what === "offer") {
       if (!note.value.trim()) return note.focus(), say("Say what you changed first.");

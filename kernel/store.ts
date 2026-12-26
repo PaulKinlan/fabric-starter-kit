@@ -34,8 +34,14 @@ type PullRow = Omit<Pull, "id" | "words" | "running" | "deployOnly" | "accountId
   account_id: string | null; agent_name: string | null; verified: number; commit_id: string | null;
 };
 export interface Message { by: string; body: string; at: number; account_id?: string | null; agent_name?: string | null; verified?: number }
-export interface VisitorAgentClaim { id: string; name: string; scopes: string[]; account: string | null; status: string; at: number; until: number }
-export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null }
+export interface VisitorAgentClaim { id: string; name: string; scopes: string[]; account: string | null; requestedAccount?: string | null; status: string; at: number; until: number }
+export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction?: string | null; lastActionAt?: number | null }
+export interface AccountActivity {
+  now: number;
+  pendingClaims: { id: string; name: string; scopes: string[]; at: number; until: number; status: string }[];
+  agents: { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction: string | null; lastActionAt: number | null }[];
+  recentForks: { id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
+}
 export interface ResolvedVisitorAgent { agentId: string; agentName: string; scopes: string[]; accountId: string; accountName: string }
 export interface Outcome { status: number; body: string }
 
@@ -52,8 +58,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, revoked INTEGER);
+  CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, requested_account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, last_action TEXT, last_action_at INTEGER, revoked INTEGER);
   CREATE INDEX IF NOT EXISTS visitor_agents_by_account ON visitor_agents (account, revoked);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);
@@ -146,6 +152,9 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("messages", "account_id", "TEXT");
       ensureCol("messages", "agent_name", "TEXT");
       ensureCol("messages", "verified", "INTEGER NOT NULL DEFAULT 0");
+      ensureCol("visitor_agent_claims", "requested_account", "TEXT");
+      ensureCol("visitor_agents", "last_action", "TEXT");
+      ensureCol("visitor_agents", "last_action_at", "INTEGER");
       for (const row of this.rows<{ id: number }>("SELECT id FROM pulls WHERE public_id IS NULL OR public_id = ''")) {
         this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
       }
@@ -546,16 +555,17 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Visitor-paired contributor agents (cds-for-agents claim + confirm handshake) ---
 
-  registerVisitorAgentClaim(name: string, scopes: string[], sender: string): Promise<Outcome> {
+  registerVisitorAgentClaim(name: string, scopes: string[], sender: string, requestedAccountId?: string | null): Promise<Outcome> {
     return outcome(async () => {
       this.limit("visitor-agent-claim", sender, 20, 400);
       const cleanName = name.trim().replace(/[\p{C}]/gu, "").slice(0, 48);
       if (cleanName.length < 2) throw new Refused(400, "Give the agent a name (2 to 48 characters)");
       const now = Date.now(), until = now + 15 * 60_000, id = crypto.randomUUID();
+      const requested = requestedAccountId && isUuid(requestedAccountId) ? requestedAccountId : null;
       this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
       this.rows(
-        "INSERT INTO visitor_agent_claims (id, name, scopes, account, code_hash, status, at, until) VALUES (?, ?, ?, NULL, NULL, 'pending', ?, ?)",
-        id, cleanName, JSON.stringify(scopes), now, until,
+        "INSERT INTO visitor_agent_claims (id, name, scopes, account, requested_account, code_hash, status, at, until) VALUES (?, ?, ?, NULL, ?, NULL, 'pending', ?, ?)",
+        id, cleanName, JSON.stringify(scopes), requested, now, until,
       );
       return { agentId: id, name: cleanName, scopes, expiresAt: until };
     }, 201);
@@ -588,10 +598,10 @@ export class Kernel extends DurableObject<Env> {
         cleanName, row.id,
       );
       if (!updated.length) throw new Refused(409, "That claim code was already used");
-      const agentId = crypto.randomUUID();
+      const agentId = crypto.randomUUID(), now = Date.now();
       this.rows(
-        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, revoked) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
-        agentId, acct.id, cleanName, tokenHash, row.scopes, Date.now(),
+        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, last_action, last_action_at, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        agentId, acct.id, cleanName, tokenHash, row.scopes, now, now, "Paired with your account", now,
       );
       return { agentId, agentName: cleanName, scopes: JSON.parse(row.scopes), account: { id: acct.id, name: acct.name } };
     });
@@ -631,8 +641,8 @@ export class Kernel extends DurableObject<Env> {
       const agentId = crypto.randomUUID(), now = Date.now();
       this.rows("UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL WHERE id = ?", claimId);
       this.rows(
-        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, revoked) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
-        agentId, acct.id, row.name, tokenHash, row.scopes, now,
+        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, last_action, last_action_at, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        agentId, acct.id, row.name, tokenHash, row.scopes, now, now, "Paired with your account", now,
       );
       return { agentId, agentName: row.name, scopes: JSON.parse(row.scopes), account: { id: acct.id, name: acct.name } };
     });
@@ -652,9 +662,30 @@ export class Kernel extends DurableObject<Env> {
     }, 201);
   }
   listVisitorAgents(accountId: string): VisitorAgentInfo[] {
-    return this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null }>(
-      "SELECT id, name, scopes, at, last_used FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY at DESC", accountId,
-    ).map((r) => ({ id: r.id, name: r.name, scopes: JSON.parse(r.scopes), at: r.at, lastUsed: r.last_used }));
+    return this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null; last_action: string | null; last_action_at: number | null }>(
+      "SELECT id, name, scopes, at, last_used, last_action, last_action_at FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY at DESC", accountId,
+    ).map((r) => ({ id: r.id, name: r.name, scopes: JSON.parse(r.scopes), at: r.at, lastUsed: r.last_used, lastAction: r.last_action, lastActionAt: r.last_action_at }));
+  }
+  noteVisitorAgentActivity(agentId: string, action: string) {
+    const now = Date.now();
+    this.rows("UPDATE visitor_agents SET last_used = ?, last_action = ?, last_action_at = ? WHERE id = ? AND revoked IS NULL", now, action.slice(0, 120), now, agentId);
+  }
+  accountActivity(accountId: string): AccountActivity {
+    const now = Date.now();
+    this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
+    const pendingClaims = this.rows<{ id: string; name: string; scopes: string; at: number; until: number; status: string }>(
+      "SELECT id, name, scopes, at, until, status FROM visitor_agent_claims WHERE until > ? AND ((status = 'pending' AND requested_account = ?) OR (status = 'approved' AND account = ?)) ORDER BY at DESC LIMIT 10",
+      now, accountId, accountId,
+    ).map((c) => ({ ...c, scopes: JSON.parse(c.scopes) }));
+    const agents = this.rows<{ id: string; name: string; scopes: string; at: number; last_used: number | null; last_action: string | null; last_action_at: number | null }>(
+      "SELECT id, name, scopes, at, last_used, last_action, last_action_at FROM visitor_agents WHERE account = ? AND revoked IS NULL ORDER BY COALESCE(last_used, at) DESC LIMIT 20",
+      accountId,
+    ).map((a) => ({ id: a.id, name: a.name, scopes: JSON.parse(a.scopes), at: a.at, lastUsed: a.last_used, lastAction: a.last_action, lastActionAt: a.last_action_at }));
+    const recentForks = this.rows<{ id: string; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }>(
+      "SELECT public_id AS id, note, kind, at, agent_name AS agentName FROM pulls WHERE account_id = ? ORDER BY id DESC LIMIT 5",
+      accountId,
+    );
+    return { now, pendingClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
     return outcome(async () => {

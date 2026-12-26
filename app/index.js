@@ -13,13 +13,14 @@ export default {
     if (Object.hasOwn(files, pathname)) return new Response(files[pathname][0], { headers: { "content-type": files[pathname][1] } });
     if (pathname === "/") {
       const accountBar = user
-        ? `<p class="account-bar">Signed in as <strong>${escape(user.name)}</strong> · ID <code>${escape(user.id)}</code> · <a href="/_fabric/account#prompt">Generate one-time agent claim code</a></p>`
-        : `<p class="account-bar">Not signed in · <a href="/_fabric/account?back=/">Sign in with a passkey</a> to include your account ID or generate a one-time agent claim code before publishing.</p>`;
+        ? `<div class="account-bar"><p>Signed in as <strong>${escape(user.name)}</strong> · ID <code>${escape(user.id)}</code> · <a href="/_fabric/account">Account &amp; agents</a></p><p class="account-why">Your passkey stays in this browser. Your agent can pair in 2 steps automatically, or generate a 1-step pairing code right here so it connects and publishes immediately.</p><p class="claim-actions"><button type="button" id="mint-claim" class="inline-btn">Generate one-time pairing code</button> <button type="button" id="clear-claim" class="inline-btn quiet" hidden>Use 2-step pairing</button> <span id="claim-status" class="claim-status" role="status"></span></p><p id="claim-active" class="claim-active" hidden></p></div>`
+        : `<p class="account-bar">Not signed in · <a href="/_fabric/account?back=/">Sign in with a passkey</a> to publish forks under your name (reading and browser-only forks at <a href="/_fabric/try">/_fabric/try</a> need no account).</p>`;
       const prompt = user
-        ? `Read ${origin}/_fabric first. It says how to build and share an app with the Fabric protocol. I am signed in as ${user.name} (user id ${user.id}) — pair with my account at ${origin}/_fabric/agents/register (or ask me for a one-time claim code from ${origin}/_fabric/account#prompt). Then build me …`
-        : `Read ${origin}/_fabric first. It says how to build and share an app with the Fabric protocol. Then build me …`;
+        ? `Read ${origin}/_fabric first (use curl/HTTP for POST and Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${origin}/_fabric/try#import). I am signed in as ${user.name} (user id ${user.id}) — pair by POSTing {"name": "<your-agent-name>", "accountId": "${user.id}"} to ${origin}/_fabric/agents/register. Then build me …`
+        : `Read ${origin}/_fabric first. It says how to build and share an app with the Fabric protocol (use curl/HTTP for POST requests, or output a JSON bundle for ${origin}/_fabric/try#import if you are browser-only). Then build me …`;
       const html = page
         .replaceAll("{{site}}", () => origin)
+        .replace("{{signed_in}}", () => (user ? "1" : "0"))
         .replace("{{account_bar}}", () => accountBar)
         .replace("{{prompt}}", () => escape(prompt));
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });

@@ -71,7 +71,7 @@ on("#agent-create", "submit", trying(async (event) => {
     await navigator.clipboard.writeText(out.token).catch(() => {});
     copyBtn.textContent = "Copied";
   });
-  box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer): `, tokenEl, " ", copyBtn);
+  box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer or connect to /_fabric/mcp): `, tokenEl, " ", copyBtn);
   event.target.reset();
   return "";
 }));
@@ -96,7 +96,7 @@ const updatePrompt = () => {
   if (!activeClaimCode || !promptText) return;
   const wish = promptWant?.value?.trim() || "";
   const ending = wish ? `Then build me ${wish}.` : "Then ask me what I want to build.";
-  const words = `Read ${location.origin}/_fabric first. My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. ${ending}`;
+  const words = `Read ${location.origin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${location.origin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. ${ending}`;
   promptText.value = words;
   for (const link of promptLinks) {
     const param = link.dataset.promptParam;
@@ -173,3 +173,114 @@ on("#prompt-copy", "click", async () => {
   const ok = await navigator.clipboard.writeText(promptText.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
   if (promptStatus) promptStatus.textContent = ok ? "Copied. Paste it to your agent." : "Copy the selected prompt.";
 });
+
+// Live agent pairing & activity status on /_fabric/account
+const liveBox = document.querySelector("#account-agent-live");
+if (liveBox) {
+  const initialClaimId = document.querySelector("#agent-claim-card")?.dataset.claimId || "";
+  const initialAgentIds = new Set([...document.querySelectorAll("[data-revoke-agent]")].map((el) => el.dataset.revokeAgent));
+  const approvedInline = new Map();
+  let polling = false;
+
+  const renderLive = (data) => {
+    const nodes = [];
+    const pending = (data.pendingClaims || []).filter((c) => c.status === "pending" && c.id !== initialClaimId);
+    const approved = (data.pendingClaims || []).filter((c) => c.status === "approved");
+    const activeAgents = (data.agents || []).filter((a) => a.working || !initialAgentIds.has(a.id));
+
+    for (const c of pending) {
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot pending";
+      dot.setAttribute("aria-hidden", "true");
+      const strong = document.createElement("strong");
+      strong.textContent = c.name;
+      p.append(dot, strong, ` wants to pair with your account (scopes: ${(c.scopes || []).join(", ")}). `);
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "main ide-btn";
+      approveBtn.textContent = "Approve & get code";
+      const outSpan = document.createElement("span");
+      if (approvedInline.has(c.id)) {
+        const codeEl = document.createElement("code");
+        codeEl.textContent = approvedInline.get(c.id);
+        outSpan.append("Code: ", codeEl);
+      } else {
+        approveBtn.addEventListener("click", async () => {
+          approveBtn.disabled = true;
+          try {
+            const res = await send("agent-approve", { claimId: c.id });
+            approvedInline.set(c.id, res.code);
+            await pollActivity();
+          } catch (err) {
+            approveBtn.disabled = false;
+            problem.textContent = err.message;
+          }
+        });
+        p.append(approveBtn, " ");
+      }
+      p.append(outSpan);
+      nodes.push(p);
+    }
+
+    for (const c of approved) {
+      const p = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = c.name;
+      p.append("Waiting for ", strong, " to submit your confirmation code…");
+      if (approvedInline.has(c.id)) {
+        const codeEl = document.createElement("code");
+        codeEl.textContent = approvedInline.get(c.id);
+        p.append(" (", codeEl, ")");
+      }
+      nodes.push(p);
+    }
+
+    for (const a of activeAgents.slice(0, 3)) {
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot working";
+      dot.setAttribute("aria-hidden", "true");
+      const strong = document.createElement("strong");
+      strong.textContent = a.name;
+      p.append(dot, "Paired with ", strong, ` — ${a.lastAction || "working…"}`);
+      nodes.push(p);
+    }
+
+    if (activeAgents.length && data.recentForks?.length) {
+      const f = data.recentForks[0];
+      const p = document.createElement("p");
+      const label = (f.note || "Untitled").trim().split("\n")[0].slice(0, 80);
+      const openLink = document.createElement("a");
+      openLink.href = f.url;
+      openLink.textContent = "Open fork";
+      const codeLink = document.createElement("a");
+      codeLink.href = f.codeUrl;
+      codeLink.textContent = "View code";
+      p.append(`Latest: ${label} · `, openLink, " · ", codeLink);
+      nodes.push(p);
+    }
+
+    if (nodes.length) {
+      liveBox.hidden = false;
+      liveBox.replaceChildren(...nodes);
+    } else {
+      liveBox.hidden = true;
+      liveBox.replaceChildren();
+    }
+  };
+
+  const pollActivity = async () => {
+    if (polling || document.visibilityState !== "visible") return;
+    polling = true;
+    try {
+      const res = await fetch("/_fabric/account/activity", { headers: { accept: "application/json" } });
+      if (res.ok) renderLive(await res.json());
+    } catch {}
+    finally { polling = false; }
+  };
+
+  pollActivity();
+  setInterval(pollActivity, 3000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollActivity(); });
+}

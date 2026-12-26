@@ -7,7 +7,7 @@ export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
 export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
 
-const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
+const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/fork", "Fork / Clone", "Fork this app"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
 
 export function page(title: string, body: string, options: { status?: number; script?: string; headers?: HeadersInit } = {}): Response {
   const headers = new Headers(options.headers);
@@ -57,7 +57,7 @@ export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes
 <ul class="list">${versions.map((version) => `<li>${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
 
 export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
-<p>Each opens in your browser, and can't reach this site or your data. Strangers made them, so don't type anything private there.</p>
+<p>Open any fork to try it or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Clone</a>. Strangers made these, so don't type anything private there.</p>
 <ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/try#change=${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/changes/${escape(fork.id)}">its code</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
 
 const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
@@ -169,9 +169,11 @@ export const accountPage = (host: string, me: { id: string; name: string; passke
   const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
   return page("Your account", me ? `<div class="top"><h1>${escape(me.name)}</h1> <p>Signed in at ${escape(host)} <button id="leave" class="quiet">Sign out</button></p></div>
 <p>Account ID: <code>${escape(me.id)}</code></p>
+<div id="account-agent-live" class="panel agent-live-panel" aria-live="polite" hidden></div>
 <p id="problem" role="alert"></p>
 ${claimSignedIn}
-${section("prompt", "Send your agent (with one-time claim code)", `<label for="prompt-want">What do you want to make?</label>
+${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your passkey stays in this browser, so agents can never sign in as you or touch owner settings. Without a code, your agent requests pairing and waits for you to click Approve and copy back a confirmation code (2 steps). Generate a one-time <code>FSK-…</code> code here to let it pair and publish scoped forks/PRs/inbox messages in 1 step. You can revoke it anytime below.</p>
+<label for="prompt-want">What do you want to make?</label>
 <input id="prompt-want" autocomplete="off" placeholder="a packing list my family can share">
 <p class="actions"><button id="prompt-mint" class="main" type="button">Generate one-time claim code &amp; prompt</button></p>
 <div id="prompt-box" hidden>
@@ -180,10 +182,10 @@ ${section("prompt", "Send your agent (with one-time claim code)", `<label for="p
 <p class="actions"><button id="prompt-copy" class="main" type="button">Copy prompt</button> <span id="prompt-status" role="status"></span></p>
 <p class="actions" id="prompt-links"><a class="button" href="https://antigravity.google/" data-prompt-param="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a> <a class="button" href="https://chatgpt.com/" data-prompt-param="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a> <a class="button" href="https://claude.ai/new" data-prompt-param="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a> <a class="button" href="https://claude.ai/code" data-prompt-param="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a> <a class="button" href="https://gemini.google.com/app" data-prompt-param="" target="_blank" rel="noopener noreferrer">Gemini</a> <a class="button" href="https://www.perplexity.ai/search" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Perplexity</a></p>
 <p>The <code>FSK-…</code> claim code is single-use and expires in 15 minutes. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
-</div>`, "Creates a single-use claim code tied to your account so your agent can pair and publish right away.")}
-${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
+</div>`, "Skips the extra approval round-trip by giving your agent a single-use pairing code.")}
+${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
-<div id="agent-created" role="status"></div>`, "Agents you pair can submit forks, pull requests, and inbox messages verified as you. They cannot act as the site owner.")}
+<div id="agent-created" role="status"></div>`, "Agents you pair can submit forks, pull requests, and inbox messages verified as you via REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp). They cannot act as the site owner.")}
 ${section("passkeys", "Passkeys", `<p><button id="another">Add a passkey</button></p>`, me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`)}
 ${section("data", "Your data", `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
 <form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`)}
@@ -208,10 +210,31 @@ ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" req
 <button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
 <p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js" });
 
+export const pairPage = (origin: string) => page("Pair an agent", `<h1>Pair an agent</h1>
+<p>Browser-only agents without HTTP POST or <code>Authorization: Bearer</code> headers can use these forms to pair, or skip pairing completely: output a JSON bundle (<code>{"note", "changes"}</code>) and paste it at <a href="/_fabric/try#import">/_fabric/try#import</a> while signed in with your passkey.</p>
+<p id="pair-problem" role="alert"></p>
+${section("register", "Option 1: Register an agent (2-step)", `<form id="pair-register"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
+<label>Human Account ID (optional — notifies them right away)<input name="accountId" autocomplete="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+<button class="main">Register agent</button></form>
+<div id="pair-register-result" role="status" hidden></div>
+<form id="pair-confirm" hidden><label>Confirmation code from your human<input name="code" required autocomplete="off" placeholder="CONF-XXXXXX"></label>
+<button class="main">Confirm &amp; get Bearer token</button></form>
+<div id="pair-confirm-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/register</code> and <code>POST ${escape(origin)}/_fabric/agents/confirm</code>.`)}
+${section("claim", "Option 2: Redeem a one-time FSK-… claim code (1-step)", `<form id="pair-claim"><label>One-time claim code<input name="claimCode" required autocomplete="off" placeholder="FSK-…"></label>
+<label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
+<button class="main">Claim Bearer token</button></form>
+<div id="pair-claim-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/claim</code>. The token also works with contributor MCP at <code>${escape(origin)}/_fabric/mcp</code>.`)}`, { script: "pair.js" });
+
 export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>
-<div class="actions" id="visiting" hidden><button id="edit-it" class="main" type="button">Edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
+<div class="actions"><button id="import-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="import-panel">Import JSON</button></div>
+<div class="actions" id="visiting" hidden><button id="edit-it" class="main" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
 </div>
+<section id="import-panel" class="import-panel" hidden>
+<label for="import-json">Paste an agent JSON bundle (<code>{"note", "changes"}</code> or <code>{"app/index.js": "..."}</code>)</label>
+<textarea id="import-json" rows="6" spellcheck="false" placeholder='{"note": "My app", "changes": [{"path": "app/index.js", "new": "export default { fetch() { return new Response(\"Hello\"); } }"}]}'></textarea>
+<div class="actions"><button id="import-load" class="main ide-btn" type="button">Load &amp; Run</button> <button id="import-close" class="quiet ide-btn" type="button">Close</button> <span id="import-status" role="status"></span></div>
+</section>
 <div class="try-git" id="git-bar"><label for="git-url" id="git-label">Clone with Git</label><input id="git-url" readonly spellcheck="false"><button id="git-copy" class="quiet" type="button">Copy git clone</button></div>
 <div id="tell" hidden><p>Something went wrong in this app. Whoever made it, and this site's owner, would get these words:</p><pre></pre><p class="actions"><button type="button">Tell them</button> <span role="status"></span></p></div>
 <div class="bench">
@@ -223,7 +246,7 @@ export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="ide-pane-head"><code id="active-file">app/index.js</code><div class="ide-pane-actions"><span id="editor-meta" class="ide-meta"></span><button class="main ide-btn" name="do" value="run">Run</button></div></div>
 <textarea name="text" aria-label="File code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
 <div class="ide-footer">
-<div class="ide-offer-row"><input name="note" aria-label="What did you change, and why?" placeholder="What did you change, and why?" maxlength="200"><button class="ide-btn quiet" name="do" value="link">Share link</button><button class="ide-btn" name="do" value="offer">Offer PR</button><button class="ide-btn main" name="do" value="publish" id="publish" hidden>Publish</button></div>
+<div class="ide-offer-row"><input name="note" aria-label="What did you change, and why?" placeholder="What did you change, and why?" maxlength="200"><button class="ide-btn quiet" name="do" value="link">Share link</button><button class="ide-btn" name="do" value="fork">Publish fork</button><button class="ide-btn" name="do" value="offer">Offer PR</button><button class="ide-btn main" name="do" value="publish" id="publish" hidden>Publish</button></div>
 <p id="say" role="status"></p>
 </div>
 </form>

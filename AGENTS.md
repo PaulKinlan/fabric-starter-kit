@@ -163,9 +163,9 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
 3. Replace `app/` with what the person wants, under the rules above. Keep a visible link to `/_fabric/try` or `/_fabric/fork`, and one to the protocol.
 4. Ask the person what a stranger may read. The source and `share()` are both public.
-5. `npm run types && npm run typecheck && npm test`. The tests use `examples/garden/`, so they also pass with your app.
+5. `npm run types && npm run typecheck && npm run validate && npm test`. The tests use `examples/garden/`, so they also pass with your app.
 6. `npm run deploy`, then `npm run claim -- https://<site>/`. Give the person the link it prints, and nobody else. They open it and make their passkey.
-7. `npm run check -- https://<site>/`. Then send a pull request and a message by hand, and see that both reach the owner page.
+7. `npm run check -- https://<site>/` (or `npx --yes github:PaulKinlan/fabric-starter-kit https://<site>/`). Then send a pull request and a message by hand, and see that both reach the owner page.
 
 ## Working on a live site
 

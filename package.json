@@ -4,6 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "fabric-check": "./scripts/validate.mjs"
+  },
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -11,6 +14,9 @@
     "types": "wrangler types",
     "typecheck": "npm run bundle && tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
+    "validate": "node scripts/validate.mjs",
+    "validate:app": "node scripts/validate-app.mjs",
+    "validate:site": "node scripts/check-site.mjs",
     "check": "node scripts/check-site.mjs",
     "claim": "node scripts/claim.mjs"
   },

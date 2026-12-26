@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { checkSite } from "../scripts/check-site.mjs";
 
 const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
 const folder = mkdtempSync(join(tmpdir(), "fabric-"));
@@ -65,7 +66,7 @@ test("a stranger can find and read the source, and every hash is right", async (
   assert.match(await (await get("/llms.txt")).text(), /_fabric\/pull-requests/);
   const about = await (await get("/_fabric", { accept: "application/json" })).json(), files = await (await get(about.source)).json();
   assert.equal(about.protocol, "https://fabric.stevekrouse.com/protocol");
-  for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
+  for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", "skills/fabric/SKILL.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
   assert.match((await get("/_fabric/source/live/app/page.html")).headers.get("content-type"), /text\/plain/);
   assert.equal((await get("/_fabric/source/live/.dev.vars")).status, 404);
 });
@@ -247,12 +248,17 @@ test("an agent without an account makes an app from the blank page", async () =>
   const frontHtml = await (await get("/")).text();
   for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
+  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\""]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
 });
 
 const accountPost = (step, body, headers = {}) => post(`/_fabric/account/${step}`, body, { origin: site, "content-type": "application/json", ...headers });
 const session = (response) => response.headers.get("set-cookie").split(";")[0];
-const form = async (cookie) => /name="fabric-ticket" value="([0-9a-f]{64})"/.exec(await (await get("/", { cookie })).text())?.[1];
+const form = async (cookie) => {
+  const html = await (await get("/", { cookie })).text();
+  return /name="fabric-ticket" value="([0-9a-f]{64})"/.exec(html)?.[1]
+    ?? /request\.headers\.set\("fabric-ticket",\s*"([0-9a-f]{64})"\)/.exec(html)?.[1];
+};
 const plant = (cookie, ticket) => post("/plant", new URLSearchParams(ticket ? { "fabric-ticket": ticket } : {}), { cookie, origin: "null" });
 
 test("anyone can make an account, and the app hears who they are", async () => {
@@ -378,8 +384,27 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const signedFront = await (await get("/", { cookie: account })).text();
   assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
   assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+  assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
+
+  // Sandboxed homepage can mint a one-time claim code strictly via fabric-ticket (never cookie alone or foreign origin).
+  const preflightClaim = await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } });
+  assert.equal(preflightClaim.status, 204);
+  assert.equal(preflightClaim.headers.get("access-control-allow-origin"), "null");
+  assert.equal((await post("/_fabric/account/claim-code", "{}", { origin: "null", cookie: account, "content-type": "application/json" })).status, 401);
+  assert.equal((await post("/_fabric/account/claim-code", "{}", { origin: "https://evil.example", cookie: account, "content-type": "application/json" })).status, 403);
+  const inlineTicket = await form(account);
+  const inlineMintRes = await post("/_fabric/account/claim-code", "{}", { origin: "null", "fabric-ticket": inlineTicket, "content-type": "application/json" });
+  assert.equal(inlineMintRes.status, 200);
+  assert.equal(inlineMintRes.headers.get("access-control-allow-origin"), "null");
+  const inlineMinted = await inlineMintRes.json();
+  assert.match(inlineMinted.claimCode, /^FSK-[0-9A-F]{16}$/);
+  const inlineClaimRes = await post("/_fabric/agents/claim", JSON.stringify({ claimCode: inlineMinted.claimCode, name: "inline-agent" }), { "content-type": "application/json" });
+  assert.equal(inlineClaimRes.status, 200);
+  const inlineClaimed = await inlineClaimRes.json();
+  assert.equal((await accountPost("agent-revoke", { agentId: inlineClaimed.agentId }, { cookie: account })).status, 200);
+
   await owner("undo", { id: await live() });
 
   // Agent redeems claim code once -> receives fsk_agent_ bearer token.
@@ -400,6 +425,82 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   assert.equal(prRes.status, 201);
   assert.equal((await prRes.json()).verified, true);
   assert.equal((await accountPost("agent-revoke", { agentId: claimed.agentId }, { cookie: account })).status, 200);
+});
+
+test("live account activity, contributor MCP, pair page, try import, and /_fabric discovery work together", async () => {
+  // /_fabric advertises contributor MCP, pair page, skill, AGENTS.md, and browser-only fallback guidance.
+  const fabJson = await (await get("/_fabric", { accept: "application/json" })).json();
+  assert.equal(fabJson.starterKit.mcp, "/_fabric/mcp");
+  assert.equal(fabJson.starterKit.agentPair, "/_fabric/agents/pair");
+  assert.equal(fabJson.starterKit.skill, "/_fabric/source/live/skills/fabric/SKILL.md");
+  assert.equal(fabJson.starterKit.agentsMd, "/_fabric/source/live/AGENTS.md");
+  const fabText = await (await get("/_fabric")).text();
+  assert.match(fabText, /try#import/);
+  assert.match(fabText, /not a read-only browser tool/i);
+
+  // /_fabric/agents/pair renders HTML; GET /_fabric/agents/register returns 405 for non-HTML or HTML pair page for browsers.
+  const pairHtml = await (await get("/_fabric/agents/pair", { accept: "text/html" })).text();
+  assert.match(pairHtml, /id="pair-register"/);
+  assert.match(pairHtml, /id="pair-claim"/);
+  assert.equal((await get("/_fabric/agents/register", { accept: "application/json" })).status, 405);
+  assert.equal((await get("/_fabric/agents/register", { accept: "text/html" })).status, 200);
+
+  // /_fabric/try exposes Import JSON panel and Publish fork button.
+  const tryHtml = await (await get("/_fabric/try")).text();
+  assert.match(tryHtml, /id="import-panel"/);
+  assert.match(tryHtml, /value="fork">Publish fork</);
+
+  // Sandboxed Origin: null rejects cookie-only auth on /_fabric/account/activity.
+  assert.equal((await get("/_fabric/account/activity", { origin: "null", cookie: account })).status, 401);
+  const preflightRes = await fetch(`${site}/_fabric/account/activity`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "GET", "access-control-request-headers": "fabric-ticket" } });
+  assert.equal(preflightRes.status, 204);
+  assert.equal(preflightRes.headers.get("access-control-allow-origin"), "null");
+
+  // Register agent with accountId -> immediately shows up in human's live activity feed.
+  const me = await (await get("/_fabric/account", { cookie: account })).text();
+  const accountId = /Account ID: <code>([0-9a-f-]{36})<\/code>/i.exec(me)[1];
+  const reg = await (await post("/_fabric/agents/register", JSON.stringify({ name: "mcp-buddy", accountId }), { "content-type": "application/json" })).json();
+  const pendingAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(pendingAct.pendingClaims.some((c) => c.id === reg.agentId && c.status === "pending" && c.approveUrl === `/_fabric/account?claim=${reg.agentId}`));
+
+  // Approve and confirm pairing.
+  const approved = await (await accountPost("agent-approve", { claimId: reg.agentId }, { cookie: account })).json();
+  const confirmed = await (await post("/_fabric/agents/confirm", JSON.stringify({ agentId: reg.agentId, code: approved.code }), { "content-type": "application/json" })).json();
+  assert.match(confirmed.token, /^fsk_agent_[0-9a-f]{64}$/);
+
+  // Sandboxed Origin: null WITH fabric-ticket succeeds and returns activity.
+  const ticket = await form(account);
+  const sandboxActRes = await get("/_fabric/account/activity", { origin: "null", "fabric-ticket": ticket });
+  assert.equal(sandboxActRes.status, 200);
+  assert.equal(sandboxActRes.headers.get("access-control-allow-origin"), "null");
+  const sandboxAct = await sandboxActRes.json();
+  assert.ok(sandboxAct.agents.some((a) => a.id === confirmed.agentId && a.working === true));
+
+  // Unauthenticated /_fabric/mcp fails closed; paired Bearer token gets scoped contributor tools (no publish/merge).
+  assert.equal((await post("/_fabric/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "content-type": "application/json" })).status, 401);
+  const callContrib = async (method, params = {}) => (await (await post("/_fabric/mcp", { jsonrpc: "2.0", id: 1, method, params }, { authorization: `Bearer ${confirmed.token}`, "content-type": "application/json" })).json()).result;
+  const listed = (await callContrib("tools/list")).tools.map((t) => t.name);
+  assert.ok(listed.includes("whoami") && listed.includes("create_fork") && !listed.includes("publish") && !listed.includes("merge_pull_request"));
+  assert.equal((await callContrib("tools/call", { name: "publish", arguments: {} })).isError, true);
+  const who = JSON.parse((await callContrib("tools/call", { name: "whoami" })).content[0].text);
+  assert.equal(who.agentName, "mcp-buddy");
+  const created = JSON.parse((await callContrib("tools/call", { name: "create_fork", arguments: { note: "MCP fork", base: await live(), changes: heading("Anyone can plant", "MCP plant") } })).content[0].text);
+  assert.match(created.id, UUID_RE);
+  assert.equal(created.verified, true);
+
+  // Activity feed reflects the MCP fork action and recentForks entry.
+  const afterAct = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.ok(afterAct.agents.some((a) => a.id === confirmed.agentId && a.lastAction === "Published a fork"));
+  assert.ok(afterAct.recentForks.some((f) => f.id === created.id && f.url === `/_fabric/try#change=${created.id}`));
+
+  // Clean up paired agent token.
+  assert.equal((await accountPost("agent-revoke", { agentId: confirmed.agentId }, { cookie: account })).status, 200);
+});
+
+test("deterministic checkSite passes against the live starter site", async () => {
+  const report = await checkSite(site, { allFiles: true });
+  assert.equal(report.ok, true, JSON.stringify(report.checks.filter((c) => c.level === "FAIL"), null, 2));
+  assert.equal(report.failed, 0);
 });
 
 test("deleting an account takes its data and its sign-in", async () => {

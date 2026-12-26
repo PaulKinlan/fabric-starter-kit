@@ -139,7 +139,9 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     return start(fromOwner!.owner.userId);
   }
   if (step === "claim-code") {
-    const account = me().user, input = await body(), claimCode = humanClaimCode();
+    const account = me().user;
+    if (!(await store.tryLimit("claim-code", account.id, 30, 500))) throw new Refused(429, "Too many claim codes today. Wait a day");
+    const input = await body(), claimCode = humanClaimCode();
     const result = unpack<{ expiresAt: number; scopes: string[] }>(await store.issueHumanClaimCode(account.id, await sha256(claimCode), parseScopes(input.scopes)));
     return json({ claimCode, accountId: account.id, accountName: account.name, ...result });
   }

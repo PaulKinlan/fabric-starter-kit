@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
-const folders = ["app", "examples", "kernel", "scripts", "tests"];
+const folders = ["app", "examples", "kernel", "scripts", "skills", "tests"];
 const files = [".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"];
 for (const folder of folders)
   for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
