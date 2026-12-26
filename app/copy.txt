@@ -130,7 +130,58 @@ const mintBtn = document.querySelector("#mint-claim");
 const clearClaimBtn = document.querySelector("#clear-claim");
 const claimStatus = document.querySelector("#claim-status");
 const claimActive = document.querySelector("#claim-active");
-let claimRedeemed = false;
+let claimRedeemed = false, activeClaimExpiresAt = 0, claimTimer = 0, claimCountdownEl = null;
+
+const formatCountdown = (ms) => {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+};
+
+const stopClaimCountdown = () => {
+  if (claimTimer) clearInterval(claimTimer);
+  claimTimer = 0;
+  claimCountdownEl = null;
+};
+
+const updateClaimCountdown = () => {
+  if (!activeClaimExpiresAt || !activeClaimCode || claimRedeemed) return;
+  const remaining = activeClaimExpiresAt - Date.now();
+  if (remaining <= 0) {
+    stopClaimCountdown();
+    activeClaimCode = "";
+    activeClaimExpiresAt = 0;
+    claimRedeemed = false;
+    fill();
+    if (clearClaimBtn) clearClaimBtn.hidden = true;
+    if (mintBtn) mintBtn.textContent = "Generate one-time pairing code";
+    if (claimActive) {
+      claimActive.textContent = "Pairing code expired — generate a new one to pair in 1 step.";
+      claimActive.hidden = false;
+    }
+    if (claimStatus) claimStatus.textContent = "One-time pairing code expired.";
+    return;
+  }
+  if (claimCountdownEl) claimCountdownEl.textContent = formatCountdown(remaining);
+};
+
+const startClaimCountdown = (expiresAt) => {
+  stopClaimCountdown();
+  activeClaimExpiresAt = expiresAt;
+  if (claimActive) {
+    const codeEl = document.createElement("code");
+    codeEl.textContent = activeClaimCode;
+    claimCountdownEl = document.createElement("time");
+    claimCountdownEl.className = "claim-countdown";
+    claimCountdownEl.textContent = formatCountdown(activeClaimExpiresAt - Date.now());
+    claimActive.replaceChildren("Pairing code: ", codeEl, " — added to the prompt below (single-use, expires in ", claimCountdownEl, ").");
+    claimActive.hidden = false;
+  }
+  claimTimer = setInterval(updateClaimCountdown, 1000);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") updateClaimCountdown();
+});
 
 mintBtn?.addEventListener("click", async () => {
   mintBtn.disabled = true;
@@ -147,12 +198,7 @@ mintBtn?.addEventListener("click", async () => {
     claimRedeemed = false;
     fill();
     if (clearClaimBtn) clearClaimBtn.hidden = false;
-    if (claimActive) {
-      const codeEl = document.createElement("code");
-      codeEl.textContent = activeClaimCode;
-      claimActive.replaceChildren("Pairing code: ", codeEl, " — added to the prompt below (single-use, expires in 15 min).");
-      claimActive.hidden = false;
-    }
+    startClaimCountdown(data.expiresAt || Date.now() + 15 * 60_000);
     if (claimStatus) claimStatus.textContent = "One-time pairing code added to the prompt below.";
     mintBtn.textContent = "Regenerate pairing code";
     markWaitingForAgent();
@@ -165,7 +211,9 @@ mintBtn?.addEventListener("click", async () => {
 });
 
 clearClaimBtn?.addEventListener("click", () => {
+  stopClaimCountdown();
   activeClaimCode = "";
+  activeClaimExpiresAt = 0;
   claimRedeemed = false;
   clearClaimBtn.hidden = true;
   if (claimActive) { claimActive.hidden = true; claimActive.replaceChildren(); }
@@ -243,6 +291,7 @@ const renderAgentActivity = (data) => {
     waitingForAgent = false;
     if (activeClaimCode && !claimRedeemed && !baselineAgentIds.has(a.id)) {
       claimRedeemed = true;
+      stopClaimCountdown();
       if (claimActive) claimActive.textContent = "Pairing code redeemed — agent connected!";
     }
     const p = document.createElement("p");

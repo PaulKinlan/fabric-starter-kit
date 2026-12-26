@@ -3,13 +3,21 @@
 import page from "./page.html";
 import style from "./style.css";
 import script from "./copy.txt";
+import favicon from "./favicon.svg";
+import manifest from "./manifest.webmanifest";
 
-const files = { "/style.css": [style, "text/css"], "/copy.js": [script, "text/javascript"] };
+const files = {
+  "/style.css": [style, "text/css; charset=utf-8"],
+  "/copy.js": [script, "text/javascript; charset=utf-8"],
+  "/favicon.svg": [favicon, "image/svg+xml; charset=utf-8"],
+  "/manifest.webmanifest": [manifest, "application/manifest+json; charset=utf-8"],
+};
 const escape = (value) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export default {
   async fetch(request, { user } = {}) {
     const { origin, pathname } = new URL(request.url);
+    if (pathname === "/favicon.ico") return Response.redirect(`${origin}/favicon.svg`, 302);
     if (Object.hasOwn(files, pathname)) return new Response(files[pathname][0], { headers: { "content-type": files[pathname][1] } });
     if (pathname === "/") {
       const accountBar = user

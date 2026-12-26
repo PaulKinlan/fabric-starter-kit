@@ -86,11 +86,49 @@ for (const btn of document.querySelectorAll("[data-revoke-agent]")) {
 let activeClaimCode = "";
 let activeAccountId = "";
 let activeAccountName = "";
+let activeClaimExpiresAt = 0;
+let promptTimer = 0;
 const promptWant = document.querySelector("#prompt-want");
 const promptBox = document.querySelector("#prompt-box");
 const promptText = document.querySelector("#prompt-text");
 const promptStatus = document.querySelector("#prompt-status");
+const promptCountdown = document.querySelector("#prompt-countdown");
 const promptLinks = document.querySelectorAll("[data-prompt-param]");
+
+const formatCountdown = (ms) => {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+};
+
+const stopPromptCountdown = () => {
+  if (promptTimer) clearInterval(promptTimer);
+  promptTimer = 0;
+};
+
+const updatePromptCountdown = () => {
+  if (!activeClaimExpiresAt || !activeClaimCode) return;
+  const remaining = activeClaimExpiresAt - Date.now();
+  if (remaining <= 0) {
+    stopPromptCountdown();
+    activeClaimCode = "";
+    activeClaimExpiresAt = 0;
+    if (promptCountdown) promptCountdown.textContent = "0:00";
+    if (promptStatus) promptStatus.textContent = "Claim code expired — generate a new one.";
+    return;
+  }
+  if (promptCountdown) promptCountdown.textContent = formatCountdown(remaining);
+};
+
+const startPromptCountdown = (expiresAt) => {
+  stopPromptCountdown();
+  activeClaimExpiresAt = expiresAt;
+  if (promptCountdown) promptCountdown.textContent = formatCountdown(activeClaimExpiresAt - Date.now());
+  promptTimer = setInterval(updatePromptCountdown, 1000);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") updatePromptCountdown();
+});
 
 const updatePrompt = () => {
   if (!activeClaimCode || !promptText) return;
@@ -160,7 +198,8 @@ on("#prompt-mint", "click", trying(async (event) => {
     activeAccountName = out.accountName;
     updatePrompt();
     if (promptBox) promptBox.hidden = false;
-    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use, expires in 15 min).";
+    startPromptCountdown(out.expiresAt || Date.now() + 15 * 60_000);
+    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use).";
   } finally {
     btn.disabled = false;
   }
@@ -237,6 +276,11 @@ if (liveBox) {
     }
 
     for (const a of activeAgents.slice(0, 3)) {
+      if (activeClaimCode && !initialAgentIds.has(a.id)) {
+        stopPromptCountdown();
+        activeClaimCode = "";
+        activeClaimExpiresAt = 0;
+      }
       const p = document.createElement("p");
       const dot = document.createElement("span");
       dot.className = "live-dot working";

@@ -69,6 +69,9 @@ test("a stranger can find and read the source, and every hash is right", async (
   for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", "skills/fabric/SKILL.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
   assert.match((await get("/_fabric/source/live/app/page.html")).headers.get("content-type"), /text\/plain/);
   assert.equal((await get("/_fabric/source/live/.dev.vars")).status, 404);
+  const icoFallback = await get("/favicon.ico");
+  assert.equal(icoFallback.status, 302);
+  assert.match(icoFallback.headers.get("location"), /\/_fabric\/browser\/favicon\.svg$/);
 });
 
 test("the site is a Git remote", () => {
@@ -221,7 +224,7 @@ test("the inbox carries a conversation", async () => {
 });
 
 test("an agent without an account makes an app from the blank page", async () => {
-  const blank = ["index.js", "page.html", "style.css", "copy.txt"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
+  const blank = ["index.js", "page.html", "style.css", "copy.txt", "favicon.svg", "manifest.webmanifest"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
   const sent = await post("/_fabric/forks", { note: "A blank page", changes: blank }), made = await sent.json();
   assert.equal(sent.status, 201);
   assert.equal(made.url, `${site}/_fabric/try#change=${made.id}`);
@@ -250,6 +253,19 @@ test("an agent without an account makes an app from the blank page", async () =>
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
   for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\""]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
+  const appFavicon = await get("/favicon.svg");
+  assert.equal(appFavicon.status, 200);
+  assert.match(appFavicon.headers.get("content-type"), /image\/svg\+xml/);
+  const appManifest = await get("/manifest.webmanifest");
+  assert.equal(appManifest.status, 200);
+  assert.match(appManifest.headers.get("content-type"), /application\/manifest\+json/);
+  assert.equal((await appManifest.json()).short_name, "Fabric");
+  for (const meta of ['rel="icon"', 'rel="manifest"', 'name="theme-color"', 'property="og:title"']) assert.ok(frontHtml.includes(meta), `homepage missing ${meta}`);
+  const kernelFavicon = await get("/_fabric/browser/favicon.svg");
+  assert.equal(kernelFavicon.status, 200);
+  assert.match(kernelFavicon.headers.get("content-type"), /image\/svg\+xml/);
+  assert.equal(kernelFavicon.headers.get("x-content-type-options"), "nosniff");
+  assert.match(kernelFavicon.headers.get("content-security-policy"), /sandbox/);
 });
 
 const accountPost = (step, body, headers = {}) => post(`/_fabric/account/${step}`, body, { origin: site, "content-type": "application/json", ...headers });
@@ -378,7 +394,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   assert.match(minted.accountId, UUID_RE);
 
   // Check blank starter app shows user.id and name in the prompt (without leaking any secret token/code).
-  const blank = ["index.js", "page.html", "style.css", "copy.txt"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
+  const blank = ["index.js", "page.html", "style.css", "copy.txt", "favicon.svg", "manifest.webmanifest"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
   const made = await offer(blank, "Blank page check", await live());
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();

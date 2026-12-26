@@ -28,6 +28,7 @@ export default {
       if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: open }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
+      if ((url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg") && live.status === 404) return Response.redirect(`${url.origin}/_fabric/browser/favicon.svg`, 302);
       return live;
     } catch (error) {
       if (error instanceof Refused) return Response.json({ error: error.message }, { status: error.status, headers: open });
@@ -305,11 +306,12 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
     if (first === "start") { const { version, files, data } = await store.liveApp(); return Response.json({ version, files, data: JSON.parse(data) }, { headers: { ...open, "cache-control": "no-store" } }); }
   }
   if (area === "browser" && get && first) {
-    const text = Object.hasOwn(SOURCE, `kernel/browser/${first}`) ? SOURCE[`kernel/browser/${first}`] : null, type = { js: "text/javascript", css: "text/css", html: "text/html" }[first.split(".").pop()!];
+    const text = Object.hasOwn(SOURCE, `kernel/browser/${first}`) ? SOURCE[`kernel/browser/${first}`] : null, type = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml" }[first.split(".").pop()!];
     if (text === null || !type) return missing();
-    const headers = new Headers({ ...open, "content-type": `${type}; charset=utf-8`, "cache-control": "no-cache" });
+    const headers = new Headers({ ...open, "content-type": `${type}; charset=utf-8`, "cache-control": type === "image/svg+xml" ? "public, max-age=86400" : "no-cache" });
     // Forks run in this one page. The policy gives it an origin of its own and no network, also when it's opened by itself.
     if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+    if (type === "image/svg+xml") headers.set("content-security-policy", "default-src 'none'; sandbox");
     return new Response(text, { headers });
   }
   return missing();

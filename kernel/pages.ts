@@ -15,14 +15,17 @@ export function page(title: string, body: string, options: { status?: number; sc
   headers.set("cache-control", "no-store");
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
-  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   return new Response(`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2f3f9e" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131a2b" media="(prefers-color-scheme: dark)">
 <title>${escape(title)}</title>
+<link rel="icon" href="/_fabric/browser/favicon.svg" type="image/svg+xml">
 <link rel="fabric" href="/_fabric">
 <link rel="stylesheet" href="/_fabric/browser/style.css">
 ${options.script ? `<script type="module" src="/_fabric/browser/${options.script}"></script>` : ""}
@@ -181,7 +184,7 @@ ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your 
 <textarea id="prompt-text" rows="5" readonly></textarea>
 <p class="actions"><button id="prompt-copy" class="main" type="button">Copy prompt</button> <span id="prompt-status" role="status"></span></p>
 <p class="actions" id="prompt-links"><a class="button" href="https://antigravity.google/" data-prompt-param="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a> <a class="button" href="https://chatgpt.com/" data-prompt-param="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a> <a class="button" href="https://claude.ai/new" data-prompt-param="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a> <a class="button" href="https://claude.ai/code" data-prompt-param="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a> <a class="button" href="https://gemini.google.com/app" data-prompt-param="" target="_blank" rel="noopener noreferrer">Gemini</a> <a class="button" href="https://www.perplexity.ai/search" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Perplexity</a></p>
-<p>The <code>FSK-…</code> claim code is single-use and expires in 15 minutes. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
+<p id="prompt-expiry">The <code>FSK-…</code> claim code is single-use and expires in <time id="prompt-countdown" class="claim-countdown">15:00</time>. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
 </div>`, "Skips the extra approval round-trip by giving your agent a single-use pairing code.")}
 ${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
