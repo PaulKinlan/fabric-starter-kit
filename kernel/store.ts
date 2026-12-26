@@ -529,6 +529,42 @@ export class Kernel extends DurableObject<Env> {
       return { agentId: id, name: cleanName, scopes, expiresAt: until };
     }, 201);
   }
+  issueHumanClaimCode(accountId: string, codeHash: string, scopes: string[]): Promise<Outcome> {
+    return outcome(async () => {
+      const now = Date.now(), until = now + 15 * 60_000, id = crypto.randomUUID();
+      this.rows("DELETE FROM visitor_agent_claims WHERE until < ?", now);
+      this.rows(
+        "INSERT INTO visitor_agent_claims (id, name, scopes, account, code_hash, status, at, until) VALUES (?, '', ?, ?, ?, 'human_issued', ?, ?)",
+        id, JSON.stringify(scopes), accountId, codeHash, now, until,
+      );
+      return { expiresAt: until, scopes };
+    }, 201);
+  }
+  redeemHumanClaimCode(codeHash: string, agentName: string, tokenHash: string, sender: string): Promise<Outcome> {
+    return outcome(async () => {
+      this.limit("visitor-agent-claim", sender, 30, 500);
+      const cleanName = agentName.trim().replace(/[\p{C}]/gu, "").slice(0, 48);
+      if (cleanName.length < 2) throw new Refused(400, "Give the agent a name (2 to 48 characters)");
+      const [row] = this.rows<{ id: string; scopes: string; account: string | null; status: string; until: number }>(
+        "SELECT id, scopes, account, status, until FROM visitor_agent_claims WHERE code_hash = ? AND status = 'human_issued'",
+        codeHash,
+      );
+      if (!row || row.until < Date.now() || !row.account) throw new Refused(404, "That claim code is invalid or expired");
+      const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
+      if (!acct) throw new Refused(404, "That account no longer exists");
+      const updated = this.rows(
+        "UPDATE visitor_agent_claims SET status = 'claimed', code_hash = NULL, name = ? WHERE id = ? AND status = 'human_issued' RETURNING id",
+        cleanName, row.id,
+      );
+      if (!updated.length) throw new Refused(409, "That claim code was already used");
+      const agentId = crypto.randomUUID();
+      this.rows(
+        "INSERT INTO visitor_agents (id, account, name, token_hash, scopes, at, last_used, revoked) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+        agentId, acct.id, cleanName, tokenHash, row.scopes, Date.now(),
+      );
+      return { agentId, agentName: cleanName, scopes: JSON.parse(row.scopes), account: { id: acct.id, name: acct.name } };
+    });
+  }
   getVisitorAgentClaim(id: string): VisitorAgentClaim | null {
     if (!isUuid(id)) return null;
     const [row] = this.rows<{ id: string; name: string; scopes: string; account: string | null; status: string; at: number; until: number }>(

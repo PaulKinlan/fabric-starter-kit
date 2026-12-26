@@ -82,3 +82,50 @@ for (const btn of document.querySelectorAll("[data-revoke-agent]")) {
     location.assign("/_fabric/account#agents");
   }));
 }
+
+let activeClaimCode = "";
+let activeAccountId = "";
+let activeAccountName = "";
+const promptWant = document.querySelector("#prompt-want");
+const promptBox = document.querySelector("#prompt-box");
+const promptText = document.querySelector("#prompt-text");
+const promptStatus = document.querySelector("#prompt-status");
+const promptLinks = document.querySelectorAll("[data-prompt-param]");
+
+const updatePrompt = () => {
+  if (!activeClaimCode || !promptText) return;
+  const wish = promptWant?.value?.trim() || "";
+  const ending = wish ? `Then build me ${wish}.` : "Then ask me what I want to build.";
+  const words = `Read ${location.origin}/_fabric first. My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. ${ending}`;
+  promptText.value = words;
+  for (const link of promptLinks) {
+    const param = link.dataset.promptParam;
+    if (param) link.search = new URLSearchParams({ [param]: words }).toString().replaceAll("+", "%20");
+  }
+};
+
+promptWant?.addEventListener("input", updatePrompt);
+
+on("#prompt-mint", "click", trying(async (event) => {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  try {
+    const out = await send("claim-code", {});
+    activeClaimCode = out.claimCode;
+    activeAccountId = out.accountId;
+    activeAccountName = out.accountName;
+    updatePrompt();
+    if (promptBox) promptBox.hidden = false;
+    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use, expires in 15 min).";
+  } finally {
+    btn.disabled = false;
+  }
+  return "";
+}));
+
+on("#prompt-copy", "click", async () => {
+  if (!promptText) return;
+  promptText.select();
+  const ok = await navigator.clipboard.writeText(promptText.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  if (promptStatus) promptStatus.textContent = ok ? "Copied. Paste it to your agent." : "Copy the selected prompt.";
+});

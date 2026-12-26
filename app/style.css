@@ -23,6 +23,8 @@ button:hover { background: #f3cb5c; } button:active { transform: translateY(1px)
 .note p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 0; margin: 0; }
 ol { margin: 0; padding-left: 1.4em; } li { padding: 6px 0 6px 6px; } li::marker { font-weight: 700; color: var(--indigo); }
 .agent { margin: 40px 0; padding: 14px 18px; background: var(--panel); border-radius: 12px; overflow-wrap: anywhere; }
+.account-bar { margin: 0 0 18px; padding: 10px 14px; border-radius: 10px; background: var(--panel); font-size: .92rem; overflow-wrap: anywhere; }
+.account-bar code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; padding: 1px 5px; border-radius: 4px; background: light-dark(#e3e7f0, #2a3450); }
 a { color: var(--indigo); text-underline-offset: 3px; }
 input:focus-visible { outline: 0; border-color: var(--weld); box-shadow: 0 3px 0 var(--weld); } :is(a, button, textarea):focus-visible { outline: 3px solid var(--weld); outline-offset: 3px; } button:focus-visible { outline-color: #fff; }
 footer { display: flex; flex-wrap: wrap; gap: 4px 24px; padding-block: 12px 28px; font-size: 1rem; } footer a { padding: 10px 0; }

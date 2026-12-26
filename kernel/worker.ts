@@ -134,10 +134,12 @@ If someone sent you here to build something, do this:
 Read it: ${at}/source/${id} lists every file with its SHA-256. ${at}/source/live/<path> is one, as text. Start with AGENTS.md, which says how all this is built.
 
 Pair with a human account (so forks, PRs, and inbox messages carry verified attribution):
-1. POST ${at}/agents/register with {"name": "your-agent-name"} -> returns agentId and verifyUrl.
-2. Send verifyUrl to your human. They sign in with a passkey at ${at}/account, approve your request, and relay back a CONF-XXXXXX code.
-3. POST ${at}/agents/confirm with {"agentId", "code"} -> returns a Bearer token (fsk_agent_...). Send it as Authorization: Bearer <token> on POST /_fabric/forks, /_fabric/pull-requests, and /_fabric/inbox.
-4. GET ${at}/agents/whoami verifies who you act for.
+- If the human gave you a one-time claim code (FSK-...): POST ${at}/agents/claim with {"claimCode": "FSK-...", "name": "your-agent-name"} -> immediately returns your revocable Bearer token (fsk_agent_...).
+- Otherwise:
+  1. POST ${at}/agents/register with {"name": "your-agent-name"} -> returns agentId and verifyUrl.
+  2. Send verifyUrl to your human. They sign in with a passkey at ${at}/account, approve your request, and relay back a CONF-XXXXXX code.
+  3. POST ${at}/agents/confirm with {"agentId", "code"} -> returns a Bearer token (fsk_agent_...).
+Send the token as Authorization: Bearer <token> on POST /_fabric/forks, /_fabric/pull-requests, and /_fabric/inbox. GET ${at}/agents/whoami verifies who you act for.
 
 Offer a change: POST to ${at}/pull-requests, in plain words or as JSON: {"note": "what and why, and who you are", "base": ${id}, "changes": [{"path": "app/index.js", "old": "text that is in the file exactly once", "new": "what replaces it"}]}. Leave out \`old\` to write a whole file. Make \`new\` null to delete one. Everyone can read what you send. The answer has a \`statusUrl\` that only you get. GET it to see what came of it, and under \`starterKit.reports\` what went wrong where it ran and how fast it was. POST the same JSON to it to replace your change.
 
@@ -176,7 +178,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       pullRequests: "/_fabric/pull-requests", inbox: "/_fabric/inbox", fork: "/_fabric/fork", help: text,
       starterKit: {
         git: "/_fabric/git", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
-        account: "/_fabric/account", agents: "/_fabric/agents/register",
+        account: "/_fabric/account", agents: "/_fabric/agents/register", agentClaim: "/_fabric/agents/claim",
         requireAccountToPublish: env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes",
       }, // Not in the protocol, so under a name of our own.
     }, { headers: vary }) : plain(text, 200, vary);
@@ -342,6 +344,18 @@ async function git(path: string, store: Store): Promise<Response> {
 
 async function agents(request: Request, url: URL, store: Store, step: string, sender: string): Promise<Response> {
   const noStore = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  if (step === "claim" && request.method === "POST") {
+    const body = JSON.parse(await readBody(request, 4096)) as { claimCode?: unknown; name?: unknown };
+    const claimCode = String(body.claimCode ?? "").trim().toUpperCase();
+    if (!/^FSK-[0-9A-F]{16}$/.test(claimCode)) {
+      return Response.json({ error: "Provide a valid FSK-... claim code" }, { status: 400, headers: noStore });
+    }
+    const token = `fsk_agent_${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    const out = await store.redeemHumanClaimCode(await sha256(claimCode), String(body.name ?? ""), await sha256(token), sender);
+    if (out.status >= 400) return new Response(`${out.body}\n`, { status: out.status, headers: { ...noStore, "content-type": "application/json" } });
+    const data = JSON.parse(out.body);
+    return Response.json({ ...data, token }, { status: 200, headers: noStore });
+  }
   if (step === "register" && request.method === "POST") {
     const body = JSON.parse(await readBody(request, 4096)) as { name?: unknown; scopes?: unknown };
     const out = await store.registerVisitorAgentClaim(String(body.name ?? ""), parseScopes(body.scopes), sender);

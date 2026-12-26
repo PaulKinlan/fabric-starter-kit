@@ -310,6 +310,50 @@ test("a visitor can pair an agent via cds-for-agents handshake and revoke it", a
   assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${paired.token}` })).status, 401);
 });
 
+test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async () => {
+  // Check account page shows Account ID + claim-code prompt generator.
+  const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
+  assert.match(acctHtml, /id="prompt-mint"/);
+
+  // Mint single-use FSK-... claim code.
+  const mintRes = await accountPost("claim-code", {}, { cookie: account });
+  assert.equal(mintRes.status, 200);
+  const minted = await mintRes.json();
+  assert.match(minted.claimCode, /^FSK-[0-9A-F]{16}$/);
+  assert.match(minted.accountId, UUID_RE);
+
+  // Check blank starter app shows user.id and name in the prompt (without leaking any secret token/code).
+  const blank = ["index.js", "page.html", "style.css", "copy.txt"].map((name) => ({ path: `app/${name}`, new: readFileSync(`app/${name}`, "utf8") }));
+  const made = await offer(blank, "Blank page check", await live());
+  await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
+  const signedFront = await (await get("/", { cookie: account })).text();
+  assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
+  assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+  assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
+  assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
+  await owner("undo", { id: await live() });
+
+  // Agent redeems claim code once -> receives fsk_agent_ bearer token.
+  const claimRes = await post("/_fabric/agents/claim", JSON.stringify({ claimCode: minted.claimCode, name: "one-shot-agent" }), { "content-type": "application/json" });
+  assert.equal(claimRes.status, 200);
+  const claimed = await claimRes.json();
+  assert.match(claimed.token, /^fsk_agent_[0-9a-f]{64}$/);
+  assert.equal(claimed.account.id, minted.accountId);
+
+  // Second redeem fails (single-use).
+  const reuseRes = await post("/_fabric/agents/claim", JSON.stringify({ claimCode: minted.claimCode, name: "second-try" }), { "content-type": "application/json" });
+  assert.equal(reuseRes.status, 404);
+
+  // Token works on whoami & PR submission.
+  const whoami = await (await get("/_fabric/agents/whoami", { authorization: `Bearer ${claimed.token}` })).json();
+  assert.equal(whoami.agentName, "one-shot-agent");
+  const prRes = await post("/_fabric/pull-requests", JSON.stringify({ note: "Claim-code PR", base: await live(), changes: heading("Anyone can plant", "Claim-code plant") }), { authorization: `Bearer ${claimed.token}`, "content-type": "application/json" });
+  assert.equal(prRes.status, 201);
+  assert.equal((await prRes.json()).verified, true);
+  assert.equal((await accountPost("agent-revoke", { agentId: claimed.agentId }, { cookie: account })).status, 200);
+});
+
 test("deleting an account takes its data and its sign-in", async () => {
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
   assert.equal((await accountPost("delete", {})).status, 401);

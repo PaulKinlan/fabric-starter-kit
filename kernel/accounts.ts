@@ -18,6 +18,7 @@ export const toText = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
 export const toBytes = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 export const random = (size = 32) => toText(crypto.getRandomValues(new Uint8Array(size)));
 export const confirmCode = () => `CONF-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+export const humanClaimCode = () => `FSK-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 export const parseScopes = (value: unknown): string[] => {
   if (!Array.isArray(value)) return ["inbox", "forks", "pull-requests"];
   const valid = [...new Set(value.map((s) => String(s)).filter((s) => ALLOWED_AGENT_SCOPES.has(s)))];
@@ -125,6 +126,11 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     if (!verified) return wrong();
     await store.usedPasskey(passkey.id, authenticationInfo.newCounter);
     return start(passkey.account);
+  }
+  if (step === "claim-code") {
+    const account = me().user, input = await body(), claimCode = humanClaimCode();
+    const result = unpack<{ expiresAt: number; scopes: string[] }>(await store.issueHumanClaimCode(account.id, await sha256(claimCode), parseScopes(input.scopes)));
+    return json({ claimCode, accountId: account.id, accountName: account.name, ...result });
   }
   if (step === "agent-approve") {
     const account = me().user, { claimId } = await body(), code = confirmCode();

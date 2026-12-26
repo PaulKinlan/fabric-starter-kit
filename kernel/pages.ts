@@ -162,13 +162,24 @@ ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
 };
 
-export const accountPage = (host: string, me: { name: string; passkeys: number } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
+export const accountPage = (host: string, me: { id: string; name: string; passkeys: number } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
   const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [];
   const claimSignedIn = claim ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>` : "";
   const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
   return page("Your account", me ? `<div class="top"><h1>${escape(me.name)}</h1> <p>Signed in at ${escape(host)} <button id="leave" class="quiet">Sign out</button></p></div>
+<p>Account ID: <code>${escape(me.id)}</code></p>
 <p id="problem" role="alert"></p>
 ${claimSignedIn}
+${section("prompt", "Send your agent (with one-time claim code)", `<label for="prompt-want">What do you want to make?</label>
+<input id="prompt-want" autocomplete="off" placeholder="a packing list my family can share">
+<p class="actions"><button id="prompt-mint" class="main" type="button">Generate one-time claim code &amp; prompt</button></p>
+<div id="prompt-box" hidden>
+<label for="prompt-text">Paste this to your agent</label>
+<textarea id="prompt-text" rows="5" readonly></textarea>
+<p class="actions"><button id="prompt-copy" class="main" type="button">Copy prompt</button> <span id="prompt-status" role="status"></span></p>
+<p class="actions" id="prompt-links"><a class="button" href="https://chatgpt.com/" data-prompt-param="q" target="_blank" rel="noopener noreferrer">ChatGPT</a> <a class="button" href="https://claude.ai/new" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Claude</a> <a class="button" href="https://claude.ai/code" data-prompt-param="prompt" target="_blank" rel="noopener noreferrer">Claude Code</a> <a class="button" href="https://gemini.google.com/app" data-prompt-param="" target="_blank" rel="noopener noreferrer">Gemini</a> <a class="button" href="https://www.perplexity.ai/search" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Perplexity</a></p>
+<p>The <code>FSK-…</code> claim code is single-use and expires in 15 minutes. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
+</div>`, "Creates a single-use claim code tied to your account so your agent can pair and publish right away.")}
 ${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
 <div id="agent-created" role="status"></div>`, "Agents you pair can submit forks, pull requests, and inbox messages verified as you. They cannot act as the site owner.")}

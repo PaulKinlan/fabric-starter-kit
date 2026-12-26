@@ -12,12 +12,13 @@
   <canvas id="cloth" aria-hidden="true"></canvas>
   <main>
     <h1>This page is blank. Send your agent here to fill it.</h1>
+    {{account_bar}}
     <form>
       <label for="want">What do you want to make?</label>
       <input id="want" name="want" autocomplete="off" enterkeyhint="done" placeholder="a packing list my family can share">
       <div class="note">
         <label for="words">Give this to your agent</label>
-        <textarea id="words" name="words" rows="5" readonly>Read {{site}}/_fabric first. It says how to build and share an app with the Fabric protocol. Then build me …</textarea>
+        <textarea id="words" name="words" rows="5" readonly>{{prompt}}</textarea>
         <p><button>Copy</button> <output></output></p>
         <p id="open">Or open it in</p>
         <ul aria-labelledby="open">
