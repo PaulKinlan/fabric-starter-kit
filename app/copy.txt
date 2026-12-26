@@ -1,0 +1,10 @@
+// Puts what someone wants into the words for their agent, and copies them.
+const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
+want.addEventListener("input", () => { words.value = want.value.trim() ? start.replace("…", want.value.trim()) : start; said.textContent = ""; });
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  words.select();
+  // This page is sandboxed, and not every browser lets it use the clipboard. The words are selected then, to copy by hand.
+  const copied = await navigator.clipboard.writeText(words.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  said.textContent = copied ? "Copied. Paste it to your agent." : "Copy the selected words, and paste them to your agent.";
+});

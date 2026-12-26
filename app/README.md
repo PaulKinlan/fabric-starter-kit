@@ -1,5 +1,3 @@
-# A shared garden
+# A blank page
 
-Press the button and something grows. `index.js` answers requests and keeps the plants, `page.html` is the page and `style.css` is how it looks.
-
-An easy first change: add a plant to `PLANTS` in `index.js`.
+What a new site shows until an app takes its place. It gives people the words to send their agent here. Replace this whole folder with the app.

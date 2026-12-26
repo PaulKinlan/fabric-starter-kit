@@ -15,6 +15,17 @@ const through = async (stream, bytes) => new Uint8Array(await new Response(new B
 const pack = async (value) => btoa(Array.from(await through(new CompressionStream("deflate-raw"), new TextEncoder().encode(JSON.stringify(value))), (byte) => String.fromCharCode(byte)).join("")).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const unpack = async (words) => JSON.parse(new TextDecoder().decode(await through(new DecompressionStream("deflate-raw"), Uint8Array.from(atob(words.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt()))));
 
+// Someone who follows a link came for the app, so the code waits behind a button.
+const visiting = (name) => {
+  document.title = document.querySelector("#name").textContent = name;
+  about.textContent = "Someone sent you this. It runs inside your browser and can't reach this site or your data. What you put in is gone when you reload.";
+  const bar = document.querySelector("#visiting"), said = bar.querySelector("[role=status]");
+  bar.hidden = false;
+  document.querySelector(".bench").classList.add("alone");
+  document.querySelector("#edit-it").addEventListener("click", () => { document.querySelector(".bench").classList.remove("alone"); form.scrollIntoView(); path.focus({ preventScroll: true }); });
+  document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
+};
+
 const live = await fetch("/_fabric/try/start").then(json);
 let files = { ...live.files };
 const hash = new URLSearchParams(location.hash.slice(1));
@@ -23,10 +34,10 @@ try {
     const change = await fetch(`/_fabric/pull-requests/${Number(hash.get("change"))}`, { headers: { accept: "application/json" } }).then(json);
     if (!change.app) throw new Error("That one is only words, so there is nothing to run");
     files = change.app;
-    about.textContent = `This is change ${change.id}, running inside your browser. The owner hasn't necessarily read it. It can't reach this site or your data.`;
+    visiting(change.note.trim().split("\n")[0].slice(0, 120));
   } else if (hash.has("fork")) {
     for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
-    about.textContent = "Someone sent you this fork. It runs inside your browser, and can't reach this site or your data.";
+    visiting("A fork");
   }
 } catch (error) { say(error.message); }
 
