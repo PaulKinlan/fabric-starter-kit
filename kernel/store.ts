@@ -21,6 +21,7 @@ export interface Env {
 
 export interface User { id: string; name: string }
 export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number }
+export interface AccountPasskeyInfo { id: string; label: string; at: number | null; lastUsed: number | null }
 
 export interface Actor { accountId: string; accountName: string; agentName?: string | null }
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
@@ -58,7 +59,7 @@ const schema = `
     account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', at INTEGER, last_used INTEGER);
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, requested_account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, last_action TEXT, last_action_at INTEGER, revoked INTEGER);
@@ -157,6 +158,9 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("visitor_agent_claims", "requested_account", "TEXT");
       ensureCol("visitor_agents", "last_action", "TEXT");
       ensureCol("visitor_agents", "last_action_at", "INTEGER");
+      ensureCol("account_passkeys", "label", "TEXT NOT NULL DEFAULT ''");
+      ensureCol("account_passkeys", "at", "INTEGER");
+      ensureCol("account_passkeys", "last_used", "INTEGER");
       for (const row of this.rows<{ id: number }>("SELECT id FROM pulls WHERE public_id IS NULL OR public_id = ''")) {
         this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
       }
@@ -530,25 +534,38 @@ export class Kernel extends DurableObject<Env> {
   endSession(ticket: string) { this.rows("DELETE FROM sessions WHERE ticket = ?", ticket); }
   passkey(id: string): AccountPasskey | null { return this.rows<AccountPasskey>("SELECT id, account, public_key AS publicKey, counter FROM account_passkeys WHERE id = ?", id)[0] ?? null; }
   passkeysOf(account: string): string[] { return this.rows<{ id: string }>("SELECT id FROM account_passkeys WHERE account = ?", account).map(({ id }) => id); }
-  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", counter, id); }
-  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number }, adding: boolean): Promise<Outcome> {
+  passkeyListOf(account: string): AccountPasskeyInfo[] {
+    return this.rows<AccountPasskeyInfo>("SELECT id, label, at, last_used AS lastUsed FROM account_passkeys WHERE account = ? ORDER BY COALESCE(at, 0) ASC, rowid ASC", account);
+  }
+  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", counter, Date.now(), id); }
+  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number; label?: string }, adding: boolean): Promise<Outcome> {
     return outcome(async () => {
       if (this.passkey(passkey.id)) throw new Refused(409, "That passkey is in use already");
       const there = this.rows("SELECT 1 FROM accounts WHERE id = ?", user.id).length > 0;
       if (adding !== there) throw new Refused(409, adding ? "That account is gone" : "That account exists already");
       if (this.passkeysOf(user.id).length >= 10) throw new Refused(409, "An account can have up to 10 passkeys");
-      if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, Date.now());
-      this.rows("INSERT INTO account_passkeys VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+      const now = Date.now(), label = passkey.label ?? "";
+      if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, now);
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, NULL)", passkey.id, user.id, passkey.publicKey, passkey.counter, label, now);
+      return { ok: true, passkey: { id: passkey.id, label, at: now, lastUsed: null } };
+    });
+  }
+  removePasskey(accountId: string, passkeyId: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (this.passkeysOf(accountId).length <= 1) throw new Refused(409, "Keep at least one passkey so you don't lock yourself out");
+      const deleted = this.rows("DELETE FROM account_passkeys WHERE id = ? AND account = ? RETURNING id", passkeyId, accountId);
+      if (!deleted.length) throw new Refused(404, "No such passkey");
       return { ok: true };
     });
   }
   ensureOwnerAccount(user: User, passkey: { id: string; publicKey: string; counter: number }) {
-    this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, Date.now());
+    const now = Date.now();
+    this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, now);
     const existing = this.passkey(passkey.id);
     if (!existing) {
-      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter) VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter, "Owner passkey", now, now);
     } else if (existing.account === user.id && passkey.counter > existing.counter) {
-      this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", passkey.counter, passkey.id);
+      this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", passkey.counter, now, passkey.id);
     }
   }
   renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }

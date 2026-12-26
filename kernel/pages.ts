@@ -1,6 +1,6 @@
 // The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
 import { METRICS, type Health, type ProblemGroup } from "./reports.ts";
-import type { Message, Pull, Version, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
+import type { AccountPasskeyInfo, Message, Pull, Version, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
 import type { Who } from "./sign-in.ts";
 
 export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
@@ -166,7 +166,7 @@ ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
 };
 
-export const accountPage = (host: string, me: { id: string; name: string; passkeys: number } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
+export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[] } = {}) => {
   const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [];
   const claimSignedIn = claim ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>` : "";
   const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
@@ -193,7 +193,10 @@ ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your 
 ${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
 <div id="agent-created" role="status"></div>`, "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp). They cannot act as the site owner.")}
-${section("passkeys", "Passkeys", `<p><button id="another">Add a passkey</button></p>`, me.passkeys === 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys} passkeys.`)}
+${section("passkeys", "Passkeys", `<p id="passkey-summary">${me.passkeys.length <= 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys.length} passkeys.`}</p>
+<ul class="list" id="passkey-list">${me.passkeys.map((pk, i) => `<li><div><strong>${escape(pk.label || `Passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code>${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-passkey="${escape(pk.id)}"${me.passkeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`).join("")}</ul>
+<label>Device name (optional)<input id="passkey-label" name="label" maxlength="48" autocomplete="off" placeholder="e.g. Phone or Work laptop"></label>
+<p><button id="another" type="button">Add a passkey</button></p>`)}
 ${section("data", "Your data", `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
 <form id="bring"><label>Bring in a file you downloaded here or from another copy of this app<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`)}
 ${section("name", "Name", `<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>`)}

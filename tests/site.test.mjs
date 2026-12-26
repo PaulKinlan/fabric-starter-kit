@@ -394,6 +394,23 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   assert.match(acctHtml, /id="prompt-mint"/);
   assert.match(acctHtml, /<textarea id="prompt-want"/);
   assert.match(acctHtml, /id="prompt-voice-btn"/);
+  assert.match(acctHtml, /id="passkey-list"/);
+
+  // Removing the only passkey is refused; adding a second lists both and allows removing one.
+  const firstPkId = /data-remove-passkey="([^"]+)"/.exec(acctHtml)?.[1];
+  assert.ok(firstPkId, "passkey list renders passkey ID");
+  assert.equal((await accountPost("passkey-remove", { passkeyId: firstPkId }, { cookie: account })).status, 409);
+  const backupKey = makePasskey();
+  const addOpts = await (await accountPost("new-options", { label: "Backup YubiKey" }, { cookie: account })).json();
+  const addRes = await (await accountPost("new", { id: addOpts.id, response: backupKey.created(addOpts.options.challenge) }, { cookie: account })).json();
+  assert.equal(addRes.passkey.label, "Backup YubiKey");
+  const acctHtmlTwo = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.ok(acctHtmlTwo.includes("Backup YubiKey"), "passkey list shows newly added label");
+  assert.ok(acctHtmlTwo.includes("You have 2 passkeys."), "passkey summary updates to 2 passkeys");
+  assert.equal((await accountPost("passkey-remove", { passkeyId: addRes.passkey.id }, { cookie: account })).status, 200);
+  const acctHtmlAfter = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.ok(!acctHtmlAfter.includes("Backup YubiKey"), "removed passkey disappears from list");
+  assert.ok(acctHtmlAfter.includes(firstPkId), "original passkey remains");
   assert.ok(acctHtml.includes('href="https://antigravity.google/"'), "account page includes Antigravity launcher");
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(acctHtml.includes(`data-protocol="${proto}"`), proto);
 

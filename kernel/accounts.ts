@@ -8,6 +8,7 @@
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
 import { ownerPasskey, usedOwnerPasskey } from "./sign-in.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
+import { browserOf } from "./reports.ts";
 import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
@@ -104,18 +105,19 @@ export async function accountStep(step: string, request: Request, env: Env, stor
   // Makes an account, or adds another passkey to the one that is signed in.
   if (step === "new-options") {
     if (!(await store.tryLimit("account", sender, 20, 2000))) throw new Refused(429, "Too many tries. Wait a day");
-    const name = who?.user.name ?? nameOf((await body()).name), id = who?.user.id ?? crypto.randomUUID();
+    const input = await body(), name = who?.user.name ?? nameOf(input.name), id = who?.user.id ?? crypto.randomUUID();
+    const label = labelOf(input.label, request.headers.get("user-agent"));
     const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userDisplayName: name, userID: new TextEncoder().encode(id), attestationType: "none", excludeCredentials: who ? (await store.passkeysOf(id)).map((id) => ({ id })) : [], authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
-    return json({ options, id: await remember({ challenge: options.challenge, name, account: id, adding: Boolean(who) }) });
+    return json({ options, id: await remember({ challenge: options.challenge, name, account: id, adding: Boolean(who), label }) });
   }
   if (step === "new") {
-    const { id, response } = await body(), kept = await recall<{ challenge: string; name: string; account: string; adding: boolean }>(id);
+    const { id, response } = await body(), kept = await recall<{ challenge: string; name: string; account: string; adding: boolean; label?: string }>(id);
     if (kept.adding && who?.user.id !== kept.account) throw new Refused(401, "Sign in first");
     const { verified, registrationInfo } = await verifyRegistrationResponse({ response: response as RegistrationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID: at.rpID, requireUserVerification: false }).catch(wrong);
     if (!verified || !registrationInfo) return wrong();
     const { credential } = registrationInfo;
-    unpack(await store.addPasskey({ id: kept.account, name: kept.name }, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter }, kept.adding));
-    return kept.adding ? json({ ok: true }) : start(kept.account);
+    const saved = unpack<{ ok: true; passkey: { id: string; label: string; at: number; lastUsed: number | null } }>(await store.addPasskey({ id: kept.account, name: kept.name }, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label ?? labelOf("", request.headers.get("user-agent")) }, kept.adding));
+    return kept.adding ? json(saved) : start(kept.account);
   }
   if (step === "options") {
     const options = await generateAuthenticationOptions({ rpID: at.rpID, allowCredentials: [], userVerification: "preferred" });
@@ -159,6 +161,10 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     const account = me().user, { agentId } = await body();
     return json(unpack(await store.revokeVisitorAgent(account.id, String(agentId ?? ""))));
   }
+  if (step === "passkey-remove") {
+    const { passkeyId } = await body();
+    return json(unpack(await store.removePasskey(me().user.id, String(passkeyId ?? ""))));
+  }
   if (step === "name") { await store.renameAccount(me().user.id, nameOf((await body()).name)); return json({ ok: true }); }
   if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, 2_000_000))));
   if (step === "sign-out") { if (who) await store.endSession(who.ticket); return json({ ok: true }, { "set-cookie": cookie("", url, 0) }); }
@@ -170,4 +176,8 @@ const nameOf = (value: unknown) => {
   const name = String(value ?? "").replace(/[\p{C}]/gu, "").trim().slice(0, 40);
   if (!name) throw new Refused(400, "Choose a name");
   return name;
+};
+const labelOf = (value: unknown, ua: string | null) => {
+  const label = String(value ?? "").replace(/[\p{C}]/gu, "").trim().slice(0, 48);
+  return label || browserOf(ua) || "Passkey";
 };

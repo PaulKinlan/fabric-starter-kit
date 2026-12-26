@@ -499,7 +499,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const claimId = url.searchParams.get("claim");
   const pendingClaim = claimId ? await store.getVisitorAgentClaim(claimId) : null;
   const pairedAgents = known ? await store.listVisitorAgents(known.user.id) : [];
-  return accountPage(url.host, known && { ...known.user, passkeys: (await store.passkeysOf(known.user.id)).length }, { pendingClaim, agents: pairedAgents });
+  return accountPage(url.host, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents });
 }
 
 // --- /_fabric/admin ---

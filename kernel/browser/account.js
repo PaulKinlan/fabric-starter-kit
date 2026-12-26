@@ -20,7 +20,7 @@ const trying = (work, next) => async (event) => {
 const create = async (body) => {
   const { options, id } = await send("new-options", body);
   const passkey = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
-  await send("new", { id, response: passkey.toJSON() });
+  return send("new", { id, response: passkey.toJSON() });
 };
 
 on("#make", "submit", trying((event) => create(Object.fromEntries(new FormData(event.target))), home));
@@ -29,7 +29,72 @@ on("#enter", "click", trying(async () => {
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
   await send("check", { id, response: passkey.toJSON() });
 }, home));
-on("#another", "click", trying(async () => { await create({}); return "Added. Either passkey opens this account now."; }));
+const passkeyList = document.querySelector("#passkey-list");
+const passkeySummary = document.querySelector("#passkey-summary");
+const passkeyLabelInput = document.querySelector("#passkey-label");
+const syncPasskeyUI = () => {
+  if (!passkeyList) return;
+  const buttons = [...passkeyList.querySelectorAll("button[data-remove-passkey]")];
+  if (passkeySummary) {
+    passkeySummary.textContent = buttons.length <= 1
+      ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device."
+      : `You have ${buttons.length} passkeys.`;
+  }
+  for (const btn of buttons) btn.hidden = buttons.length <= 1;
+};
+const makePasskeyItem = (pk) => {
+  const li = document.createElement("li");
+  const info = document.createElement("div");
+  const strong = document.createElement("strong");
+  strong.textContent = pk.label || "Passkey";
+  const meta = document.createElement("span");
+  meta.append("ID ");
+  const idEl = document.createElement("code");
+  idEl.textContent = `${pk.id.slice(0, 12)}…`;
+  meta.append(idEl);
+  if (pk.at) {
+    meta.append(", added ");
+    const added = document.createElement("time");
+    added.textContent = formatUtc(pk.at);
+    meta.append(added);
+  }
+  info.append(strong, " ", meta);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "quiet";
+  btn.dataset.removePasskey = pk.id;
+  btn.textContent = "Remove";
+  li.append(info, " ", btn);
+  return li;
+};
+passkeyList?.addEventListener("click", async (event) => {
+  const btn = event.target.closest("button[data-remove-passkey]");
+  if (!btn || btn.disabled) return;
+  const passkeyId = btn.dataset.removePasskey;
+  problem.textContent = "";
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = "Removing…";
+  try {
+    await send("passkey-remove", { passkeyId });
+    btn.closest("li")?.remove();
+    syncPasskeyUI();
+  } catch (error) {
+    btn.disabled = false;
+    btn.textContent = prevText;
+    problem.textContent = error.message;
+  }
+});
+on("#another", "click", trying(async () => {
+  const label = passkeyLabelInput?.value ?? "";
+  const out = await create({ label });
+  if (out?.passkey && passkeyList) {
+    passkeyList.append(makePasskeyItem(out.passkey));
+    syncPasskeyUI();
+  }
+  if (passkeyLabelInput) passkeyLabelInput.value = "";
+  return "Added. Any listed passkey opens this account now.";
+}));
 on("#rename", "submit", trying((event) => send("name", Object.fromEntries(new FormData(event.target))), "/_fabric/account"));
 on("#bring", "submit", trying(async (event) => {
   const { kept } = await send("import", await event.target.elements.file.files[0].text());
