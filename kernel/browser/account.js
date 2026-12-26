@@ -104,6 +104,50 @@ const updatePrompt = () => {
   }
 };
 
+// Tries a desktop custom protocol handler, falling back to HTTPS if the page stays visible and focused.
+// The Navigation API intentionally doesn't expose external protocol handler failures (anti-fingerprinting).
+const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
+  let left = false;
+  const markLeft = () => { left = true; cleanup(); };
+  const onVisibility = () => { if (document.hidden) markLeft(); };
+  const cleanup = () => {
+    clearTimeout(timer);
+    removeEventListener("blur", markLeft);
+    removeEventListener("pagehide", markLeft);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+  addEventListener("blur", markLeft);
+  addEventListener("pagehide", markLeft);
+  document.addEventListener("visibilitychange", onVisibility);
+  const timer = setTimeout(() => {
+    cleanup();
+    if (!left && !document.hidden) {
+      window.open(fallbackUrl, "_blank", "noopener,noreferrer");
+      if (onFallback) onFallback();
+    }
+  }, 1200);
+  window.location.assign(protoUrl);
+};
+
+for (const link of promptLinks) {
+  link.addEventListener("click", (event) => {
+    let copied = false;
+    if (promptText?.value) {
+      promptText.select();
+      copied = document.execCommand("copy");
+      if (promptStatus) promptStatus.textContent = copied ? "Copied. Paste it if it isn't there yet." : "";
+    }
+    const template = link.dataset.protocol;
+    if (!template || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    const protoUrl = template.replace("{q}", encodeURIComponent(promptText?.value || ""));
+    if (promptStatus) promptStatus.textContent = copied ? "Opening desktop app (copied too)…" : "Opening desktop app…";
+    launchWithFallback(protoUrl, link.href, () => {
+      if (promptStatus) promptStatus.textContent = copied ? "App didn't open — opened web instead (copied)." : "App didn't open — opened web instead.";
+    });
+  });
+}
+
 promptWant?.addEventListener("input", updatePrompt);
 
 on("#prompt-mint", "click", trying(async (event) => {

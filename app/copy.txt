@@ -3,16 +3,56 @@ const form = document.querySelector("form"), { want, words } = form.elements, sa
 const links = document.querySelectorAll("[data-words]");
 // Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
 // Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
+const currentSent = () => {
+  const wish = want.value.trim();
+  return wish ? start.replace("…", () => wish) : start.replace("build me …", "ask me what I want to build.");
+};
 const fill = () => {
   const wish = want.value.trim();
   words.value = wish ? start.replace("…", () => wish) : start;
-  const sent = wish ? words.value : start.replace("build me …", "ask me what I want to build.");
+  const sent = currentSent();
   for (const link of links) if (link.dataset.words) link.search = new URLSearchParams({ [link.dataset.words]: sent }).toString().replaceAll("+", "%20");
+};
+// Tries a desktop custom protocol handler, falling back to HTTPS if the page stays visible and focused.
+// The Navigation API intentionally doesn't expose external protocol handler failures (anti-fingerprinting).
+const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
+  let left = false;
+  const markLeft = () => { left = true; cleanup(); };
+  const onVisibility = () => { if (document.hidden) markLeft(); };
+  const cleanup = () => {
+    clearTimeout(timer);
+    removeEventListener("blur", markLeft);
+    removeEventListener("pagehide", markLeft);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+  addEventListener("blur", markLeft);
+  addEventListener("pagehide", markLeft);
+  document.addEventListener("visibilitychange", onVisibility);
+  const timer = setTimeout(() => {
+    cleanup();
+    if (!left && !document.hidden) {
+      window.open(fallbackUrl, "_blank", "noopener,noreferrer");
+      if (onFallback) onFallback();
+    }
+  }, 1200);
+  window.location.assign(protoUrl);
 };
 want.addEventListener("input", () => { fill(); said.textContent = ""; weave(want.value.trim()); });
 fill();
-// Copies as well, in case the words get lost at a sign-in. At once, because the new tab takes the focus that navigator.clipboard needs.
-for (const link of links) link.addEventListener("click", () => { words.select(); said.textContent = document.execCommand("copy") ? "Copied. Paste it if it isn't there yet." : ""; });
+// Copies as well, in case the words get lost at a sign-in. At once, because the new tab or app takes the focus that navigator.clipboard needs.
+for (const link of links) link.addEventListener("click", (event) => {
+  words.select();
+  const copied = document.execCommand("copy");
+  said.textContent = copied ? "Copied. Paste it if it isn't there yet." : "";
+  const template = link.dataset.protocol;
+  if (!template || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+  event.preventDefault();
+  const protoUrl = template.replace("{q}", encodeURIComponent(currentSent()));
+  said.textContent = copied ? "Opening desktop app (copied too)…" : "Opening desktop app…";
+  launchWithFallback(protoUrl, link.href, () => {
+    said.textContent = copied ? "App didn't open — opened web instead (copied)." : "App didn't open — opened web instead.";
+  });
+});
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   words.select();

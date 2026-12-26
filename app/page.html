@@ -22,13 +22,14 @@
         <p><button>Copy</button> <output></output></p>
         <p id="open">Or open it in</p>
         <ul aria-labelledby="open">
-          <li><a href="https://chatgpt.com/" data-words="q" target="_blank">ChatGPT</a></li>
-          <li><a href="https://claude.ai/new" data-words="q" target="_blank">Claude</a></li>
-          <li><a href="https://claude.ai/code" data-words="prompt" target="_blank">Claude Code</a></li>
-          <li><a href="https://gemini.google.com/app" data-words="" target="_blank">Gemini (paste it there)</a></li>
-          <li><a href="https://www.perplexity.ai/search" data-words="q" target="_blank">Perplexity</a></li>
+          <li><a href="https://antigravity.google/" data-words="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a></li>
+          <li><a href="https://chatgpt.com/" data-words="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a></li>
+          <li><a href="https://claude.ai/new" data-words="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a></li>
+          <li><a href="https://claude.ai/code" data-words="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a></li>
+          <li><a href="https://gemini.google.com/app" data-words="" target="_blank" rel="noopener noreferrer">Gemini (paste it there)</a></li>
+          <li><a href="https://www.perplexity.ai/search" data-words="q" target="_blank" rel="noopener noreferrer">Perplexity</a></li>
         </ul>
-        <p class="hint">Each link copies the words too. Some chats can only read pages. They can write your app, but it takes an agent that can send files to publish it.</p>
+        <p class="hint">Each link copies the words too. Desktop apps try their app link first and fall back to the web if the app isn't installed. Some chats can only read pages. They can write your app, but it takes an agent that can send files to publish it.</p>
       </div>
     </form>
     <h2>Then what?</h2>

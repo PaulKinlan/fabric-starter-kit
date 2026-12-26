@@ -200,7 +200,9 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.equal(again.id, made.id);
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
   assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
-  for (const agent of ["chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok((await (await get("/")).text()).includes(`href="https://${agent}"`), agent);
+  const frontHtml = await (await get("/")).text();
+  for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
+  for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
 });
 
@@ -315,6 +317,8 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
   assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
   assert.match(acctHtml, /id="prompt-mint"/);
+  assert.ok(acctHtml.includes('href="https://antigravity.google/"'), "account page includes Antigravity launcher");
+  for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(acctHtml.includes(`data-protocol="${proto}"`), proto);
 
   // Mint single-use FSK-... claim code.
   const mintRes = await accountPost("claim-code", {}, { cookie: account });
