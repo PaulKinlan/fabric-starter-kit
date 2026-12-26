@@ -239,6 +239,28 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.ok(!tryHtml.includes('<select name="path">'), "/_fabric/try replaces select dropdown with file list");
   const changeHtml = await (await get(`/_fabric/changes/${made.id}`)).text();
   assert.ok(changeHtml.includes(`git clone ${site}/_fabric/git/forks/${made.id}`), "change page shows fork git clone command");
+  assert.ok(changeHtml.includes(`/_fabric/run/${made.id}`), "change page links to fullscreen runner");
+
+  // Fullscreen runner, per-fork /_fabric, and fork deploy page.
+  const runRes = await get(`/_fabric/run/${made.id}`);
+  assert.equal(runRes.status, 200);
+  assert.equal(runRes.headers.get("link"), `</_fabric/forks/${made.id}/_fabric>; rel="fabric"`);
+  const runHtml = await runRes.text();
+  assert.ok(runHtml.includes("/_fabric/browser/run.js"));
+  assert.ok(runHtml.includes("allow-popups-to-escape-sandbox"));
+  const forkFabJson = await (await get(`/_fabric/forks/${made.id}/_fabric`, { accept: "application/json" })).json();
+  assert.equal(forkFabJson.starterKit.forkId, made.id);
+  assert.equal(forkFabJson.source, `/_fabric/forks/${made.id}/_fabric/source`);
+  const forkFabText = await (await get(`/_fabric/forks/${made.id}/_fabric`)).text();
+  assert.match(forkFabText, /git clone /);
+  const forkManifest = await (await get(forkFabJson.source)).json();
+  const forkIndexRes = await get(`${forkFabJson.source}/app/index.js`);
+  const forkIndexBytes = Buffer.from(await forkIndexRes.arrayBuffer());
+  assert.equal(sha(forkIndexBytes).toString("hex"), forkManifest["app/index.js"]);
+  assert.match(forkIndexRes.headers.get("content-type"), /text\/plain/);
+  assert.equal(forkIndexRes.headers.get("x-content-type-options"), "nosniff");
+  const forkDeployHtml = await (await get(`/_fabric/fork?from=${made.id}`)).text();
+  assert.ok(forkDeployHtml.includes(`FORK_URL=${site}/_fabric/pull-requests/${made.id}`));
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
   assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));

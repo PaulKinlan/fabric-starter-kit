@@ -60,8 +60,8 @@ export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes
 <ul class="list">${versions.map((version) => `<li>${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
 
 export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
-<p>Open any fork to try it or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Clone</a>. Strangers made these, so don't type anything private there.</p>
-<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/try#change=${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/changes/${escape(fork.id)}">its code</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
+<p>Open any fork fullscreen or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Clone</a>. Strangers made these, so don't type anything private there.</p>
+<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/run/${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/try#change=${encodeURIComponent(fork.id)}">edit</a> · <a href="/_fabric/changes/${escape(fork.id)}">code</a> · <a href="/_fabric/fork?from=${escape(fork.id)}">deploy</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js" });
 
 const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
 
@@ -76,7 +76,7 @@ export const changePage = (pull: Pull & { diff: Record<string, string> }, origin
 <p>${state(pull)}. From ${escape(pull.by)}${pull.verified ? " (verified)" : " (unverified)"}, ${when(pull.at)}, for version ${pull.base}.</p>
 ${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
 ${rest(pull.note)}
-${pull.words ? "" : `<p class="actions"><a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Open this fork in your browser</a>${pull.running ? ` <a class="button" href="/_fabric/forks/${escape(pull.id)}/">Open the fork running here</a>` : ""}</p>
+${pull.words ? "" : `<p class="actions"><a class="button main" href="/_fabric/run/${escape(pull.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Fork &amp; edit in browser</a> <a class="button quiet" href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>${pull.running ? ` <a class="button quiet" href="/_fabric/forks/${escape(pull.id)}/">Open server fork</a>` : ""}</p>
 <p>Clone this fork with Git:</p><pre>git clone ${escape(origin)}/_fabric/git/forks/${escape(pull.id)}</pre>
 ${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
 ${diffs(pull.diff)}`);
@@ -267,10 +267,50 @@ export const voicePage = (host: string) => {
 </html>`, { headers });
 };
 
+export const runPage = (pull: Pull, origin: string) => {
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "same-origin");
+  headers.set("link", `</_fabric/forks/${pull.id}/_fabric>; rel="fabric"`);
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2f3f9e" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131a2b" media="(prefers-color-scheme: dark)">
+<title>${escape(pull.note.trim().split("\n")[0].slice(0, 120) || "Fabric fork")}</title>
+<link rel="icon" href="/_fabric/browser/favicon.svg" type="image/svg+xml">
+<link rel="fabric" href="${escape(origin)}/_fabric/forks/${escape(pull.id)}/_fabric">
+<link rel="stylesheet" href="/_fabric/browser/style.css">
+<script type="module" src="/_fabric/browser/run.js"></script>
+</head>
+<body class="run-mode">
+<main data-fork-id="${escape(pull.id)}">
+<iframe id="fork" title="${escape(pull.note.trim().split("\n")[0].slice(0, 120) || "Fabric fork")}" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/_fabric/browser/fork.html"></iframe>
+<aside id="run-bar" class="run-pill collapsed" aria-label="Fork controls">
+<button type="button" id="run-pill-toggle" class="run-pill-toggle" aria-expanded="false">Fabric</button>
+<span class="run-pill-links">
+<span id="run-saved" class="run-saved" role="status"></span>
+<a href="/_fabric/try#change=${escape(pull.id)}">Edit / Fork</a>
+<a href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>
+<a href="/_fabric/forks/${escape(pull.id)}/_fabric">/_fabric</a>
+<button type="button" id="run-reset" class="run-reset">Reset data</button>
+</span>
+</aside>
+</main>
+</body>
+</html>`, { headers });
+};
+
 export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>
 <div class="actions"><button id="import-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="import-panel">Import JSON</button></div>
-<div class="actions" id="visiting" hidden><button id="edit-it" class="main" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
+<div class="actions" id="visiting" hidden><a class="button quiet" id="open-fullscreen" href="/_fabric/forks" hidden>Open fullscreen</a> <button id="edit-it" class="main" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
 </div>
 <section id="import-panel" class="import-panel" hidden>
 <label for="import-json">Paste an agent JSON bundle (<code>{"note", "changes"}</code> or <code>{"app/index.js": "..."}</code>)</label>
@@ -294,6 +334,6 @@ export const tryPage = () => page("Try a change", `<div class="try-head">
 </form>
 <section class="ide-pane ide-preview" aria-label="Live preview">
 <div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button><button id="fullscreen-preview" class="ide-btn quiet" type="button" aria-pressed="false">Fullscreen</button></div></div>
-<iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms" src="/_fabric/browser/fork.html"></iframe>
+<iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/_fabric/browser/fork.html"></iframe>
 </section>
 </div>`, { script: "try.js" });

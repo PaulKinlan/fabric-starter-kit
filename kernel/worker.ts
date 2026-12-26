@@ -3,7 +3,7 @@
 import { accountStep, humanClaimCode, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { isUuid, readBody, Refused, senderOf, sha256 } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, signInPage, tryPage, voicePage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -169,8 +169,53 @@ If you work for the owner, the tools are at ${at}/admin/mcp.
 async function fabric(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
   const { method } = request, path = url.pathname.slice("/_fabric".length).replace(/\/$/, ""), sender = senderOf(request.headers.get("cf-connecting-ip"));
   const [, area, first, ...more] = path.split("/"), rest = more.join("/"), get = method === "GET" || method === "HEAD";
+  const forkFabric = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/_fabric(\/.*)?$/i.exec(url.pathname);
+  if (forkFabric && get) {
+    const [, forkId, sub = ""] = forkFabric;
+    const pull = await store.pull(forkId);
+    if (!pull || !pull.app) return missing();
+    if (!sub || sub === "/") {
+      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
+      const vary = { ...open, vary: "accept" };
+      return wants(request, "json") ? Response.json({
+        app: `${url.origin}/_fabric/run/${pull.id}`,
+        version: String(pull.base),
+        revision: pull.revision,
+        protocol: PROTOCOL,
+        source: `/_fabric/forks/${pull.id}/_fabric/source`,
+        data: "/_fabric/data/live",
+        pullRequests: "/_fabric/pull-requests",
+        inbox: "/_fabric/inbox",
+        fork: `/_fabric/fork?from=${pull.id}`,
+        help: text,
+        starterKit: {
+          forkId: pull.id,
+          git: `/_fabric/git/forks/${pull.id}`,
+          run: `/_fabric/run/${pull.id}`,
+          try: `/_fabric/try#change=${pull.id}`,
+          change: `/_fabric/changes/${pull.id}`,
+          parentFabric: "/_fabric",
+        },
+      }, { headers: vary }) : plain(text, 200, vary);
+    }
+    if (sub === "/source" || sub === "/source/") {
+      const entries = await Promise.all(Object.entries(pull.app).sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([p, body]) => [p, await sha256(body)] as const));
+      return Response.json(Object.fromEntries(entries), { headers: open });
+    }
+    if (sub.startsWith("/source/")) {
+      const filePath = decodeURIComponent(sub.slice("/source/".length));
+      return Object.hasOwn(pull.app, filePath) ? plain(pull.app[filePath]) : missing();
+    }
+    return missing();
+  }
   const fork = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/.*)?$/i.exec(url.pathname);
   if (fork) return runFork(request, env, url, store, fork[1], fork[2] ?? "");
+  if (area === "run" && first && get) {
+    if (!isUuid(first)) return missing();
+    const pull = await store.pull(first);
+    if (!pull || !pull.app) return page("Fork not found", `<h1>Fork not found</h1><p>This fork has no runnable app code.</p><p><a href="/_fabric/forks">Browse forks</a></p>`, { status: 404 });
+    return runPage(pull, url.origin);
+  }
   if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
 
   if (area === "account") return account(request, env, url, store, first ?? "");
@@ -207,7 +252,21 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     return text === null ? missing() : plain(text); // Never as a page: its scripts would run on this site.
   }
   if (area === "data" && get) return new Response(await store.share(), { headers: { ...open, "content-type": "application/json" } });
-  if (area === "fork" && get) return page("Fork this app", `<h1>Fork this app</h1>
+  if (area === "fork" && get) {
+    const fromId = url.searchParams.get("from");
+    const fromFork = fromId && isUuid(fromId) ? await store.pull(fromId) : null;
+    const fromSection = fromFork && fromFork.app
+      ? `<h2>Fork #${escape(fromFork.id.slice(0, 8))}: ${escape(fromFork.note.trim().split("\n")[0].slice(0, 80) || "Untitled")}</h2>
+<p class="actions"><a class="button main" href="/_fabric/run/${escape(fromFork.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${escape(fromFork.id)}">Edit in browser</a> <a class="button quiet" href="/_fabric/forks/${escape(fromFork.id)}/_fabric">Its /_fabric</a></p>
+<h3>Clone this fork directly to Cloudflare</h3><pre>git clone ${escape(url.origin)}/_fabric/git/forks/${escape(fromFork.id)} my-app
+cd my-app
+npm install
+npx wrangler deploy --name my-app
+npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre>
+<h3>Or deploy with Workers Builds (<code>FORK_URL</code>)</h3><p>Connect <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> and set the build environment variable below so it builds with this fork's exact <code>app/</code> files:</p><pre>FORK_URL=${escape(url.origin)}/_fabric/pull-requests/${escape(fromFork.id)}</pre>`
+      : "";
+    return page("Fork this app", `<h1>Fork this app</h1>
+${fromSection}
 <h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
 <h2>On this server</h2><p>Offer your change as a pull request. If the owner agrees, it runs at an address of its own on this site.</p>
 <h2>With a coding agent</h2><p>Give it this, and say what you want:</p><pre>Read ${escape(url.origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>
@@ -217,6 +276,7 @@ npm install
 npx wrangler deploy --name my-app
 npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
 <h2>One-click template deploy (GitHub starter)</h2><p><a class="button" href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> — creates a fresh copy from the template repository without live edits.</p>`);
+  }
 
   if (area === "git" && get) return git(path.slice("/git".length), url, store);
 
@@ -311,7 +371,7 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
     if (text === null || !type) return missing();
     const headers = new Headers({ ...open, "content-type": `${type}; charset=utf-8`, "cache-control": type === "image/svg+xml" ? "public, max-age=86400" : "no-cache" });
     // Forks run in this one page. The policy gives it an origin of its own and no network, also when it's opened by itself.
-    if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+    if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
     if (type === "image/svg+xml") headers.set("content-security-policy", "default-src 'none'; sandbox");
     return new Response(text, { headers });
   }

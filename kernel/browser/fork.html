@@ -8,17 +8,26 @@
 // of its own and no network, so what runs here can't reach the site, its cookies or anything else.
 const frame = document.body.appendChild(document.createElement("iframe"));
 frame.title = "The fork's page";
-let app, store, mine; // Someone who isn't signed in anywhere, so that an app with accounts can be tried.
+let app, store, mine, persistDraft = false, syncTimer = 0; // Someone who isn't signed in anywhere, so that an app with accounts can be tried.
 
-// The same `store` that the kernel gives the app, in memory.
-const createStore = () => {
-  const kept = new Map();
+// The same `store` that the kernel gives the app, in memory (optionally synced to host IndexedDB via postMessage).
+const createStore = (initial = [], onChange = null) => {
+  const kept = new Map(Array.isArray(initial) ? initial : []);
   return {
     get: async (key) => structuredClone(kept.get(key)),
-    put: async (key, value) => void kept.set(key, structuredClone(value)),
-    delete: async (key) => void kept.delete(key),
+    put: async (key, value) => { kept.set(key, structuredClone(value)); onChange?.(); },
+    delete: async (key) => { kept.delete(key); onChange?.(); },
     list: async (prefix = "") => [...kept].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, value]) => [key, structuredClone(value)]),
+    _entries: () => [...kept.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    _clear: () => { kept.clear(); },
   };
+};
+const scheduleDraftSync = () => {
+  if (!persistDraft) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    parent.postMessage({ draftSync: { store: store._entries(), mine: mine._entries() } }, "*");
+  }, 200);
 };
 
 // Each file becomes a module at a data: address, the ones it imports first.
@@ -53,7 +62,7 @@ const inPage = `(() => {
   addEventListener("unhandledrejection", ({ reason }) => problem(reason));
   const ask = (message) => new Promise((resolve) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = ({ data }) => resolve(data); parent.postMessage(message, "*", [port2]); });
   const here = (address) => address !== null && !/^([a-z][a-z0-9+.-]*:|\\/|#)/i.test(address);
-  addEventListener("click", (event) => { const link = event.target.closest?.("a[href]"); if (!link || event.defaultPrevented) return; const to = link.getAttribute("href"); if (to.startsWith("#")) return; event.preventDefault(); if (here(to)) ask({ go: to, method: "GET" }); });
+  addEventListener("click", (event) => { const link = event.target.closest?.("a[href]"); if (!link || event.defaultPrevented) return; const to = link.getAttribute("href"); if (!to || to.startsWith("#")) return; if (/^https?:\/\//i.test(to)) { event.preventDefault(); window.open(to, "_blank", "noopener,noreferrer"); return; } event.preventDefault(); if (here(to)) ask({ go: to, method: "GET" }); });
   addEventListener("submit", (event) => { if (event.defaultPrevented) return; event.preventDefault(); const form = event.target, fields = new URLSearchParams(new FormData(form, event.submitter)).toString(), to = form.getAttribute("action") ?? ""; if (!here(to || "./")) return;
     if (form.method === "post") ask({ go: to, method: "POST", body: fields, type: "application/x-www-form-urlencoded" }); else ask({ go: to.split("?")[0] + "?" + fields, method: "GET" }); });
   window.fetch = async (to, { method = "GET", body, headers } = {}) => { const { status, bytes, type } = await ask({ fetch: String(to), method, body: body === undefined ? undefined : await new Response(body).text(), type: new Headers(headers).get("content-type") ?? "text/plain" }); return new Response(status === 204 ? null : bytes, { status, headers: { "content-type": type } }); };
@@ -77,13 +86,22 @@ addEventListener("error", ({ message }) => problem(message));
 addEventListener("unhandledrejection", ({ reason }) => problem(reason));
 const log = console.error;
 console.error = (...values) => { log(...values); problem(values.map((value) => value?.message ?? String(value)).join(" ")); };
+let lastSeedData = {};
 addEventListener("message", async ({ source, data, ports: [port] }) => {
   try {
     if (source === parent && data.files) {
-      store = createStore();
-      mine = createStore();
+      persistDraft = Boolean(data.persist);
+      lastSeedData = data.data ?? {};
+      const hasDraft = Boolean(data.draft && ((data.draft.store?.length ?? 0) > 0 || (data.draft.mine?.length ?? 0) > 0));
+      store = createStore(hasDraft ? data.draft.store : [], scheduleDraftSync);
+      mine = createStore(hasDraft ? data.draft.mine : [], scheduleDraftSync);
       ({ default: app } = await load(data.files));
-      await app.seed?.(data.data, { store });
+      if (!hasDraft) await app.seed?.(lastSeedData, { store });
+      await visit("");
+    } else if (source === parent && data.resetDraft && app) {
+      store._clear();
+      mine._clear();
+      await app.seed?.(lastSeedData, { store });
       await visit("");
     } else if (source === frame.contentWindow && typeof data?.problem === "string") problem(data.problem);
     else if (source === frame.contentWindow && app) {

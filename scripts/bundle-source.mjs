@@ -17,6 +17,22 @@ for (const path of files.filter((path) => path !== "kernel/source.ts").sort()) {
   source[path] = text;
   if (app !== "app" && path.startsWith(`${app}/`)) source[`app${path.slice(app.length)}`] = text;
 }
+if (process.env.FORK_URL) {
+  const res = await fetch(process.env.FORK_URL, { headers: { accept: "application/json" } });
+  if (!res.ok) throw new Error(`FORK_URL ${process.env.FORK_URL} returned ${res.status}`);
+  const payload = await res.json();
+  const forkApp = payload?.app;
+  if (!forkApp || typeof forkApp !== "object" || Array.isArray(forkApp) || !Object.keys(forkApp).some((k) => k === "app/index.js")) {
+    throw new Error("FORK_URL did not return a valid Fabric fork JSON with app/index.js");
+  }
+  for (const key of Object.keys(source)) if (key.startsWith("app/")) delete source[key];
+  for (const [key, val] of Object.entries(forkApp)) {
+    if (!key.startsWith("app/") || key.includes("..") || key.includes("\\") || typeof val !== "string") {
+      throw new Error(`Invalid fork app entry: ${key}`);
+    }
+    source[key] = val;
+  }
+}
 const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const SOURCE: Record<string, string> = ${JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`;
 let before = "";
 try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}

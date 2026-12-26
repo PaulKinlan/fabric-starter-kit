@@ -34,7 +34,7 @@ const visiting = (name) => {
   document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
 };
 
-const gitUrlInput = document.querySelector("#git-url"), gitLabel = document.querySelector("#git-label"), gitCopy = document.querySelector("#git-copy"), viewCode = document.querySelector("#view-code");
+const gitUrlInput = document.querySelector("#git-url"), gitLabel = document.querySelector("#git-label"), gitCopy = document.querySelector("#git-copy"), viewCode = document.querySelector("#view-code"), openFullscreen = document.querySelector("#open-fullscreen");
 const setGit = (gitUrl, label) => {
   if (gitUrlInput) gitUrlInput.value = `git clone ${gitUrl}`;
   if (gitLabel) gitLabel.textContent = label;
@@ -138,6 +138,10 @@ try {
     if (viewCode) {
       viewCode.href = `/_fabric/changes/${encodeURIComponent(change.id)}`;
       viewCode.hidden = false;
+    }
+    if (openFullscreen) {
+      openFullscreen.href = `/_fabric/run/${encodeURIComponent(change.id)}`;
+      openFullscreen.hidden = false;
     }
     visiting(change.note.trim().split("\n")[0].slice(0, 120));
   } else if (hash.has("fork")) {
