@@ -172,12 +172,100 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   const { method } = request, path = url.pathname.slice("/_fabric".length).replace(/\/$/, ""), sender = senderOf(request.headers.get("cf-connecting-ip"));
   const [, area, first, ...more] = path.split("/"), rest = more.join("/"), get = method === "GET" || method === "HEAD";
   const forkFabric = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/_fabric(\/.*)?$/i.exec(url.pathname);
-  if (forkFabric && get) {
+  if (forkFabric && (get || method === "POST" || method === "OPTIONS")) {
     const [, forkId, sub = ""] = forkFabric;
     const pull = await store.pull(forkId);
     if (!pull || !pull.app) return missing();
+    if (sub === "/inbox" || sub.startsWith("/inbox/")) {
+      if (method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, authorization", "access-control-max-age": "600" } });
+      }
+      const parts = sub.replace(/^\/inbox\/?/, "").split("/").filter(Boolean);
+      const convId = parts[0], action = parts[1];
+      const noStoreOpen = { ...open, "cache-control": "no-store" };
+      if (get && !convId) {
+        const bearerAgent = await resolveVisitorAgent(request, store);
+        if (bearerAgent) {
+          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: noStoreOpen });
+          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: noStoreOpen });
+          await store.noteVisitorAgentActivity(bearerAgent.agentId, "Read fork inbox");
+          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: noStoreOpen });
+        }
+        const known = request.headers.get("origin") !== "null" ? await userOf(request, store) : null;
+        if (known && pull.accountId && known.user.id === pull.accountId) {
+          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: noStoreOpen });
+        }
+        if (pull.accountId === null && (await whoIs(request, env, store))) {
+          const threads = (await store.inbox()).filter((t) => t.messages[0]?.fork_id === pull.id).map((t) => ({ ...t, forkId: pull.id, forkNote: pull.note }));
+          return Response.json({ forkId: pull.id, threads }, { headers: noStoreOpen });
+        }
+        if (known) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: noStoreOpen });
+        return Response.json({ error: "Authenticate as this fork's owner (or paired agent with inbox scope) to list inbox threads. To send a message, POST plain text here." }, { status: 401, headers: noStoreOpen });
+      }
+      if (method === "POST" && convId && action === "reply") {
+        const bearerAgent = await resolveVisitorAgent(request, store);
+        let replyAccountId: string | null = null, replyBy = "";
+        if (bearerAgent) {
+          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: noStoreOpen });
+          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: noStoreOpen });
+          replyAccountId = bearerAgent.accountId;
+          replyBy = `${bearerAgent.accountName} (via ${bearerAgent.agentName})`;
+        } else if (request.headers.get("origin") === url.origin) {
+          const known = await userOf(request, store);
+          if (known) {
+            if (!pull.accountId || known.user.id !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: noStoreOpen });
+            replyAccountId = known.user.id;
+            replyBy = known.user.name;
+          } else if (pull.accountId === null) {
+            const ownerWho = await whoIs(request, env, store);
+            if (!ownerWho) return Response.json({ error: "Sign in as this fork's owner to reply" }, { status: 401, headers: noStoreOpen });
+            replyBy = ownerWho.name;
+          } else {
+            return Response.json({ error: "Sign in as this fork's owner to reply" }, { status: 401, headers: noStoreOpen });
+          }
+        } else {
+          return Response.json({ error: "Authenticate as this fork's owner (or paired agent with inbox scope) to reply" }, { status: 401, headers: noStoreOpen });
+        }
+        const raw = await readBody(request, 20_000);
+        let replyText = raw;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.body === "string") replyText = parsed.body;
+        } catch {}
+        const out = replyAccountId
+          ? await store.replyForkInbox(replyAccountId, convId, replyText, replyBy, pull.id)
+          : await store.reply(convId, replyText, replyBy);
+        if (out.status < 400 && bearerAgent) await store.noteVisitorAgentActivity(bearerAgent.agentId, "Replied to a fork inbox");
+        return new Response(`${out.body}\n`, { status: out.status, headers: { ...noStoreOpen, "content-type": "application/json" } });
+      }
+      if (method === "POST" && !action) {
+        const bearerAgent = await resolveVisitorAgent(request, store);
+        if (bearerAgent && !bearerAgent.scopes.includes("inbox")) {
+          return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: noStoreOpen });
+        }
+        const actor = bearerAgent
+          ? { accountId: bearerAgent.accountId, accountName: bearerAgent.accountName, agentName: bearerAgent.agentName }
+          : null;
+        const outcome = await store.ask(await readBody(request, 20_000), sender, convId, actor, pull.id);
+        if (outcome.status >= 400) return answer(outcome);
+        if (bearerAgent) await store.noteVisitorAgentActivity(bearerAgent.agentId, "Sent a fork inbox message");
+        const at = `${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox/${JSON.parse(outcome.body).conversation}`;
+        return plain(`Sent. This fork's owner or their agent will answer at ${at}\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
+      }
+      if (get && convId && !action) {
+        const messages = await store.conversation(convId, pull.id);
+        if (!messages.length) return missing();
+        const etag = `"${messages.length}"`, headers = { etag, "cache-control": "no-store" };
+        if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { ...open, ...headers } });
+        const last = messages[messages.length - 1];
+        const answered = last.is_reply === 1 || (last.is_reply == null && last.by !== "sender");
+        return plain(messages.map(({ by, body }) => `${by}: ${body}`).join("\n\n") + "\n", answered ? 200 : 202, headers);
+      }
+      return missing();
+    }
+    if (!get) return missing();
     if (!sub || sub === "/") {
-      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
+      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nInbox (message this fork's owner): POST ${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox (returns Location to poll with GET; fork owners read/reply at /_fabric/account#fork-inbox or via /_fabric/mcp)\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
       const vary = { ...open, vary: "accept" };
       return wants(request, "json") ? Response.json({
         app: `${url.origin}/_fabric/run/${pull.id}`,
@@ -187,7 +275,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
         source: `/_fabric/forks/${pull.id}/_fabric/source`,
         data: "/_fabric/data/live",
         pullRequests: "/_fabric/pull-requests",
-        inbox: "/_fabric/inbox",
+        inbox: `/_fabric/forks/${pull.id}/_fabric/inbox`,
         fork: `/_fabric/fork?from=${pull.id}`,
         help: text,
         starterKit: {
@@ -341,7 +429,9 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     if (!messages.length) return missing();
     const etag = `"${messages.length}"`, headers = { etag, "cache-control": "no-store" };
     if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { ...open, ...headers } });
-    return plain(messages.map(({ by, body }) => `${by}: ${body}`).join("\n\n") + "\n", messages[messages.length - 1].by === "sender" ? 202 : 200, headers);
+    const last = messages[messages.length - 1];
+    const answered = last.is_reply === 1 || (last.is_reply == null && last.by !== "sender");
+    return plain(messages.map(({ by, body }) => `${by}: ${body}`).join("\n\n") + "\n", answered ? 200 : 202, headers);
   }
 
   if (area === "try" && get) {
@@ -581,6 +671,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
     return Response.json({
       now: activity.now,
       liveVersion: activity.liveVersion,
+      waitingForkInbox: activity.waitingForkInbox,
       pendingClaims: activity.pendingClaims.map((c) => ({ ...c, approveUrl: `/_fabric/account?claim=${c.id}` })),
       issuedClaims: activity.issuedClaims,
       agents: activity.agents.map((a) => ({ ...a, working: Boolean((a.lastActionAt ?? a.lastUsed ?? a.at) && activity.now - (a.lastActionAt ?? a.lastUsed ?? a.at) < 120_000) })),
@@ -593,7 +684,8 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const claimId = url.searchParams.get("claim");
   const pendingClaim = claimId ? await store.getVisitorAgentClaim(claimId) : null;
   const pairedAgents = known ? await store.listVisitorAgents(known.user.id) : [];
-  return accountPage(url.host, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents });
+  const forkInbox = known ? await store.forkInbox(known.user.id) : [];
+  return accountPage(url.host, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox });
 }
 
 // --- /_fabric/admin ---

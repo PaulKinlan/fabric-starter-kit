@@ -74,6 +74,7 @@ Anything that a visitor can read also has `Access-Control-Allow-Origin: *`. An a
 ## The owner
 
 - **Every site needs an owner page that shows the inbox and the pull requests.** Without one, messages arrive and nobody reads them. Here it is `/_fabric/admin`.
+- **Per-fork inboxes keep fork conversations with the fork's owner.** Messages sent to `/_fabric/forks/<id>/_fabric/inbox` appear under `/_fabric/account#fork-inbox` for the fork owner and via contributor MCP (`read_fork_inbox`, `reply_fork_inbox`, and `send_inbox_message` with `forkId`), instead of cluttering `/_fabric/admin`.
 - **Two ways to sign in.** With `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set, Cloudflare Access does it, and one sign-in serves many sites. Protect the path `_fabric/admin`. Without them, the owner makes a passkey with a `SETUP_CODE` that works once. `npm run claim -- https://<site>/` makes the code and prints a link to give to the person. Never let the first visitor become the owner: someone else can be first.
 - Show who is signed in, and record who did what. Store a name and a role, never an email address, because history is public.
 - The owner page belongs to the kernel, so a broken app can't hide it.

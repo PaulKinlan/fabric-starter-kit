@@ -251,6 +251,11 @@ test("an agent without an account makes an app from the blank page", async () =>
   const forkFabJson = await (await get(`/_fabric/forks/${made.id}/_fabric`, { accept: "application/json" })).json();
   assert.equal(forkFabJson.starterKit.forkId, made.id);
   assert.equal(forkFabJson.source, `/_fabric/forks/${made.id}/_fabric/source`);
+  assert.equal(forkFabJson.inbox, `/_fabric/forks/${made.id}/_fabric/inbox`);
+  const tryDeployHtml = await (await get("/_fabric/try")).text();
+  assert.ok(tryDeployHtml.includes("Fork / Deploy"), "top nav labels /_fabric/fork as Fork / Deploy");
+  assert.ok(tryDeployHtml.includes('id="deploy-it"'), "/_fabric/try visiting bar includes Deploy button");
+  assert.ok(tryDeployHtml.includes('id="git-deploy"'), "/_fabric/try git bar includes Deploy button");
   const forkFabText = await (await get(`/_fabric/forks/${made.id}/_fabric`)).text();
   assert.match(forkFabText, /git clone /);
   const forkManifest = await (await get(forkFabJson.source)).json();
@@ -626,6 +631,85 @@ test("an account can pair and use multiple agents simultaneously and revoke them
   assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${alpha.token}` })).status, 401);
   assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${beta.token}` })).status, 200);
   assert.equal((await accountPost("agent-revoke", { agentId: beta.agentId }, { cookie: account })).status, 200);
+});
+
+test("per-fork inbox routes messages to the fork owner and paired agents only", async () => {
+  const mintA = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  const agentA = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintA.claimCode, name: "fork-owner-bot" }), { "content-type": "application/json" })).json();
+  const ownedFork = await (await post("/_fabric/forks", JSON.stringify({ note: "Inbox demo fork", base: await live(), changes: heading("Anyone can plant", "Inbox plant") }), { authorization: `Bearer ${agentA.token}`, "content-type": "application/json" })).json();
+
+  // Create a second account (Account B) + paired agent to test strict cross-account isolation.
+  const bKey = makePasskey();
+  const bOpts = await (await accountPost("new-options", { name: "Bob" })).json();
+  const bCreate = await accountPost("new", { id: bOpts.id, response: bKey.created(bOpts.options.challenge) });
+  assert.equal(bCreate.status, 200);
+  const accountB = bCreate.headers.get("set-cookie").split(";")[0];
+  const mintB = await (await accountPost("claim-code", {}, { cookie: accountB })).json();
+  const agentB = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintB.claimCode, name: "other-bot" }), { "content-type": "application/json" })).json();
+
+  // Visitor sends a message to the fork's own inbox.
+  const sent = await post(`/_fabric/forks/${ownedFork.id}/_fabric/inbox`, "Can you add dark mode?");
+  assert.equal(sent.status, 202);
+  const threadUrl = new URL(sent.headers.get("location"));
+  const threadPath = threadUrl.pathname;
+  assert.ok(threadPath.startsWith(`/_fabric/forks/${ownedFork.id}/_fabric/inbox/`));
+  const convId = threadPath.split("/").pop();
+  const poll1 = await get(threadPath);
+  assert.equal(poll1.status, 202);
+  assert.match(await poll1.text(), /Can you add dark mode\?/);
+
+  // Unauthenticated listing is 401; Account B's agent is 403 for both listing and replying.
+  assert.equal((await get(`/_fabric/forks/${ownedFork.id}/_fabric/inbox`)).status, 401);
+  assert.equal((await get(`/_fabric/forks/${ownedFork.id}/_fabric/inbox`, { authorization: `Bearer ${agentB.token}` })).status, 403);
+  assert.equal((await post(`${threadPath}/reply`, { body: "intruder" }, { authorization: `Bearer ${agentB.token}`, "content-type": "application/json" })).status, 403);
+
+  // Host site owner's /_fabric/admin inbox does NOT contain Account A's fork message.
+  const adminHtml = await (await get("/_fabric/admin", { cookie })).text();
+  assert.ok(!adminHtml.includes("Can you add dark mode?"), "fork inbox message stays out of site owner inbox");
+
+  // Fork owner sees the message on /_fabric/account#fork-inbox and in /_fabric/account/activity.
+  const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
+  assert.ok(acctHtml.includes('id="fork-inbox"'), "account page renders Fork inbox section");
+  assert.ok(acctHtml.includes("Can you add dark mode?"), "account page renders waiting fork inbox message");
+  const act = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.equal(act.waitingForkInbox, 1);
+
+  // Account A's paired agent lists threads via REST and Contributor MCP.
+  const restList = await (await get(`/_fabric/forks/${ownedFork.id}/_fabric/inbox`, { authorization: `Bearer ${agentA.token}` })).json();
+  assert.equal(restList.threads.length, 1);
+  assert.equal(restList.threads[0].conversation, convId);
+  assert.equal(restList.threads[0].waiting, true);
+
+  const mcpCall = async (name, args, token) => {
+    const res = await post("/_fabric/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }), { authorization: `Bearer ${token}`, "content-type": "application/json" });
+    const json = await res.json();
+    return { text: json.result.content[0].text, isError: Boolean(json.result.isError) };
+  };
+  const mcpThreads = JSON.parse((await mcpCall("read_fork_inbox", { forkId: ownedFork.id }, agentA.token)).text);
+  assert.equal(mcpThreads.length, 1);
+  assert.equal(mcpThreads[0].conversation, convId);
+  const wrongReply = await mcpCall("reply_fork_inbox", { conversation: convId, body: "nope" }, agentB.token);
+  assert.equal(wrongReply.isError, true);
+
+  // Account A's agent replies via Contributor MCP; sender polls 200 and gets 304 on ETag.
+  const okReply = await mcpCall("reply_fork_inbox", { conversation: convId, body: "Sure, adding dark mode!" }, agentA.token);
+  assert.equal(okReply.isError, false);
+  const poll2 = await get(threadPath);
+  assert.equal(poll2.status, 200);
+  assert.match(await poll2.text(), /Sure, adding dark mode!/);
+  assert.equal((await get(threadPath, { "if-none-match": poll2.headers.get("etag") })).status, 304);
+
+  // Sender follows up -> 202 again; fork owner replies via /_fabric/account/fork-reply -> 200.
+  assert.equal((await post(threadPath, "Thanks!")).status, 202);
+  assert.equal((await get(threadPath)).status, 202);
+  assert.equal((await accountPost("fork-reply", { conversation: convId, body: "Happy to help!" }, { cookie: account })).status, 200);
+  assert.equal((await get(threadPath)).status, 200);
+  const actAfter = await (await get("/_fabric/account/activity", { cookie: account })).json();
+  assert.equal(actAfter.waitingForkInbox, 0);
+
+  // Clean up Account B and Agent A so later account count assertions stay exact.
+  assert.equal((await accountPost("agent-revoke", { agentId: agentA.agentId }, { cookie: account })).status, 200);
+  assert.equal((await accountPost("delete", {}, { cookie: accountB })).status, 200);
 });
 
 test("deterministic checkSite passes against the live starter site", async () => {

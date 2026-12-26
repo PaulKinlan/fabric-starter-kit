@@ -34,12 +34,14 @@ type PullRow = Omit<Pull, "id" | "words" | "running" | "deployOnly" | "accountId
   id: number; public_id: string; files: string | null; allowed: string | null; seeded: number; token: string;
   account_id: string | null; agent_name: string | null; verified: number; commit_id: string | null;
 };
-export interface Message { by: string; body: string; at: number; account_id?: string | null; agent_name?: string | null; verified?: number }
+export interface Message { by: string; body: string; at: number; account_id?: string | null; agent_name?: string | null; verified?: number; fork_id?: string | null; is_reply?: number | null }
+export interface ForkInboxThread { conversation: string; forkId: string; forkNote: string; waiting: boolean; messages: Message[] }
 export interface VisitorAgentClaim { id: string; name: string; scopes: string[]; account: string | null; requestedAccount?: string | null; status: string; at: number; until: number }
 export interface VisitorAgentInfo { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction?: string | null; lastActionAt?: number | null }
 export interface AccountActivity {
   now: number;
   liveVersion: number;
+  waitingForkInbox: number;
   pendingClaims: { id: string; name: string; scopes: string[]; at: number; until: number; status: string }[];
   issuedClaims: { id: string; status: string; agentName: string; at: number; until: number }[];
   agents: { id: string; name: string; scopes: string[]; at: number; lastUsed: number | null; lastAction: string | null; lastActionAt: number | null }[];
@@ -56,7 +58,7 @@ const schema = `
     status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
     kind TEXT NOT NULL DEFAULT 'pull', account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0, commit_id TEXT);
   CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
-    account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
+    account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0, fork_id TEXT, is_reply INTEGER);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', at INTEGER, last_used INTEGER);
@@ -155,6 +157,9 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("messages", "account_id", "TEXT");
       ensureCol("messages", "agent_name", "TEXT");
       ensureCol("messages", "verified", "INTEGER NOT NULL DEFAULT 0");
+      ensureCol("messages", "fork_id", "TEXT");
+      ensureCol("messages", "is_reply", "INTEGER");
+      this.rows("CREATE INDEX IF NOT EXISTS messages_by_fork ON messages (fork_id, id)");
       ensureCol("visitor_agent_claims", "requested_account", "TEXT");
       ensureCol("visitor_agents", "last_action", "TEXT");
       ensureCol("visitor_agents", "last_action_at", "INTEGER");
@@ -553,32 +558,81 @@ export class Kernel extends DurableObject<Env> {
 
   // --- Inbox ---
 
-  ask(body: string, sender: string, conversation?: string, actor?: Actor | null): Promise<Outcome> {
+  ask(body: string, sender: string, conversation?: string, actor?: Actor | null, forkId?: string): Promise<Outcome> {
     return outcome(async () => {
       if (!body.trim()) throw new Refused(400, "Write something");
-      if (conversation && !this.rows("SELECT 1 FROM messages WHERE conversation = ?", conversation).length) throw new Refused(404, "No such conversation");
+      if (forkId) this.pullRow(forkId);
+      if (conversation && !this.rows("SELECT 1 FROM messages WHERE conversation = ? AND COALESCE(fork_id, '') = ?", conversation, forkId ?? "").length) throw new Refused(404, "No such conversation");
       this.limit("inbox", sender, actor ? 60 : 20, 400);
       const id = conversation ?? crypto.randomUUID();
       const by = actor ? (actor.agentName ? `${actor.accountName} (via ${actor.agentName})` : actor.accountName) : "sender";
       this.rows(
-        "INSERT INTO messages (conversation, by, body, at, account_id, agent_name, verified) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        id, by, body.trim(), Date.now(), actor?.accountId ?? null, actor?.agentName ?? null, actor ? 1 : 0,
+        "INSERT INTO messages (conversation, by, body, at, account_id, agent_name, verified, fork_id, is_reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        id, by, body.trim(), Date.now(), actor?.accountId ?? null, actor?.agentName ?? null, actor ? 1 : 0, forkId ?? null,
       );
       return { conversation: id };
     }, 201);
   }
-  conversation(id: string): Message[] { return this.rows("SELECT by, body, at, account_id, agent_name, verified FROM messages WHERE conversation = ? ORDER BY id", id); }
+  conversation(id: string, forkId?: string | null): Message[] {
+    if (forkId) {
+      return this.rows("SELECT by, body, at, account_id, agent_name, verified, fork_id, is_reply FROM messages WHERE conversation = ? AND fork_id = ? ORDER BY id", id, forkId);
+    }
+    return this.rows("SELECT by, body, at, account_id, agent_name, verified, fork_id, is_reply FROM messages WHERE conversation = ? AND fork_id IS NULL ORDER BY id", id);
+  }
   inbox(): { conversation: string; waiting: boolean; messages: Message[] }[] {
-    return this.rows<{ conversation: string }>("SELECT conversation FROM messages GROUP BY conversation ORDER BY max(id) DESC LIMIT 100").map(({ conversation }) => {
-      const messages = this.conversation(conversation);
-      return { conversation, waiting: messages[messages.length - 1].by === "sender", messages };
+    return this.rows<{ conversation: string }>(
+      "SELECT conversation FROM messages WHERE fork_id IS NULL OR fork_id IN (SELECT public_id FROM pulls WHERE account_id IS NULL) GROUP BY conversation ORDER BY max(id) DESC LIMIT 100",
+    ).map(({ conversation }) => {
+      const messages = this.rows<Message>("SELECT by, body, at, account_id, agent_name, verified, fork_id, is_reply FROM messages WHERE conversation = ? ORDER BY id", conversation);
+      return { conversation, waiting: !isReplyMessage(messages[messages.length - 1]), messages };
     });
   }
   reply(conversation: string, body: string, by: string): Promise<Outcome> {
     return outcome(async () => {
       if (!body.trim()) throw new Refused(400, "Write something");
-      if (!this.conversation(conversation).length) throw new Refused(404, "No such conversation");
-      this.rows("INSERT INTO messages (conversation, by, body, at) VALUES (?, ?, ?, ?)", conversation, by, body.trim().slice(0, 10_000), Date.now());
+      const [existing] = this.rows<{ fork_id: string | null }>("SELECT fork_id FROM messages WHERE conversation = ? ORDER BY id LIMIT 1", conversation);
+      if (!existing) throw new Refused(404, "No such conversation");
+      this.rows("INSERT INTO messages (conversation, by, body, at, fork_id, is_reply) VALUES (?, ?, ?, ?, ?, 1)", conversation, by, body.trim().slice(0, 10_000), Date.now(), existing.fork_id ?? null);
+      return { ok: true };
+    });
+  }
+  forkInbox(accountId: string, forkId?: string): ForkInboxThread[] {
+    if (forkId && !isUuid(forkId)) return [];
+    const rows = forkId
+      ? this.rows<{ conversation: string; forkId: string; forkNote: string }>(
+        `SELECT m.conversation, m.fork_id AS forkId, p.note AS forkNote
+         FROM messages m JOIN pulls p ON p.public_id = m.fork_id
+         WHERE p.account_id = ? AND m.fork_id = ?
+         GROUP BY m.conversation ORDER BY max(m.id) DESC LIMIT 100`,
+        accountId, forkId,
+      )
+      : this.rows<{ conversation: string; forkId: string; forkNote: string }>(
+        `SELECT m.conversation, m.fork_id AS forkId, p.note AS forkNote
+         FROM messages m JOIN pulls p ON p.public_id = m.fork_id
+         WHERE p.account_id = ?
+         GROUP BY m.conversation ORDER BY max(m.id) DESC LIMIT 100`,
+        accountId,
+      );
+    return rows.map(({ conversation, forkId: fId, forkNote }) => {
+      const messages = this.conversation(conversation, fId);
+      return { conversation, forkId: fId, forkNote, waiting: !isReplyMessage(messages[messages.length - 1]), messages };
+    });
+  }
+  replyForkInbox(accountId: string, conversation: string, body: string, by: string, forkId?: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!body.trim()) throw new Refused(400, "Write something");
+      const [row] = this.rows<{ forkId: string; ownerId: string | null }>(
+        `SELECT m.fork_id AS forkId, p.account_id AS ownerId
+         FROM messages m JOIN pulls p ON p.public_id = m.fork_id
+         WHERE m.conversation = ? ORDER BY m.id LIMIT 1`,
+        conversation,
+      );
+      if (!row || (forkId && row.forkId !== forkId)) throw new Refused(404, "No such fork conversation");
+      if (row.ownerId !== accountId) throw new Refused(403, "Only this fork's owner can reply to its inbox");
+      this.rows(
+        "INSERT INTO messages (conversation, by, body, at, account_id, verified, fork_id, is_reply) VALUES (?, ?, ?, ?, ?, 1, ?, 1)",
+        conversation, by, body.trim().slice(0, 10_000), Date.now(), accountId, row.forkId,
+      );
       return { ok: true };
     });
   }
@@ -775,7 +829,8 @@ export class Kernel extends DurableObject<Env> {
       accountId,
     );
     const liveVersion = this.live().id;
-    return { now, liveVersion, pendingClaims, issuedClaims, agents, recentForks };
+    const waitingForkInbox = this.forkInbox(accountId).filter((t) => t.waiting).length;
+    return { now, liveVersion, waitingForkInbox, pendingClaims, issuedClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
     return outcome(async () => {
@@ -909,6 +964,7 @@ export class Kernel extends DurableObject<Env> {
   async takeSetting(key: string): Promise<string | null> { const value = await this.getSetting(key); await this.ctx.storage.delete(`sign-in:${key}`); return value; }
 }
 
+const isReplyMessage = (m: Message) => m.is_reply === 1 || (m.is_reply == null && m.by !== "sender");
 const differing = (a: Files, b: Files) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((path) => (Object.hasOwn(a, path) ? a[path] : null) !== (Object.hasOwn(b, path) ? b[path] : null)).sort();
 const revisionOf = (files: Files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
 const codeOf = (files: Files) => revisionOf(Object.fromEntries(Object.entries(files).filter(([path]) => inApp(path))));

@@ -165,6 +165,10 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     const { passkeyId } = await body();
     return json(unpack(await store.removePasskey(me().user.id, String(passkeyId ?? ""))));
   }
+  if (step === "fork-reply") {
+    const account = me().user, { conversation, body: msg } = await body();
+    return json(unpack(await store.replyForkInbox(account.id, String(conversation ?? ""), String(msg ?? ""), account.name)));
+  }
   if (step === "name") { await store.renameAccount(me().user.id, nameOf((await body()).name)); return json({ ok: true }); }
   if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, 2_000_000))));
   if (step === "sign-out") { if (who) await store.endSession(who.ticket); return json({ ok: true }, { "set-cookie": cookie("", url, 0) }); }

@@ -542,6 +542,19 @@ if (liveBox) {
       nodes.push(p);
     }
 
+    if (data.waitingForkInbox > 0) {
+      const p = document.createElement("p");
+      const dot = document.createElement("span");
+      dot.className = "live-dot pending";
+      dot.setAttribute("aria-hidden", "true");
+      const link = document.createElement("a");
+      link.href = "#fork-inbox";
+      link.textContent = "Open Fork inbox";
+      const label = data.waitingForkInbox === 1 ? "1 fork inbox message waiting" : `${data.waitingForkInbox} fork inbox messages waiting`;
+      p.append(dot, `${label} — `, link);
+      nodes.push(p);
+    }
+
     if (activeAgents.length && data.recentForks?.length) {
       const f = data.recentForks[0];
       const p = document.createElement("p");
@@ -549,10 +562,13 @@ if (liveBox) {
       const openLink = document.createElement("a");
       openLink.href = f.url;
       openLink.textContent = "Open fork";
+      const deployLink = document.createElement("a");
+      deployLink.href = `/_fabric/fork?from=${encodeURIComponent(f.id)}`;
+      deployLink.textContent = "Deploy";
       const codeLink = document.createElement("a");
       codeLink.href = f.codeUrl;
       codeLink.textContent = "View code";
-      p.append(`Latest: ${label} · `, openLink, " · ", codeLink);
+      p.append(`Latest: ${label} · `, openLink, " · ", deployLink, " · ", codeLink);
       nodes.push(p);
     }
 
@@ -580,3 +596,41 @@ if (liveBox) {
   setInterval(pollActivity, 3000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollActivity(); });
 }
+
+document.querySelector("#fork-inbox")?.addEventListener("submit", async (event) => {
+  const replyForm = event.target.closest(".fork-reply-form");
+  if (!replyForm) return;
+  event.preventDefault();
+  const textarea = replyForm.elements.body;
+  const body = textarea?.value?.trim() || "";
+  const conversation = replyForm.dataset.conversation || "";
+  const statusEl = replyForm.querySelector(".fork-reply-status");
+  const submitBtn = replyForm.querySelector('button[type="submit"]');
+  if (!body || !conversation) return;
+  problem.textContent = "";
+  if (submitBtn) submitBtn.disabled = true;
+  if (statusEl) statusEl.textContent = "Sending…";
+  try {
+    await send("fork-reply", { conversation, body });
+    const bubble = document.createElement("div");
+    bubble.className = "words ours";
+    const meta = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = "You";
+    const ts = document.createElement("time");
+    ts.textContent = formatUtc(Date.now());
+    meta.append(strong, " ", ts);
+    bubble.append(meta, body);
+    replyForm.before(bubble);
+    const stateEl = replyForm.closest("details")?.querySelector(".fork-inbox-state");
+    if (stateEl) stateEl.textContent = "answered";
+    textarea.value = "";
+    if (statusEl) statusEl.textContent = "Reply sent.";
+    refreshActivity();
+  } catch (error) {
+    if (statusEl) statusEl.textContent = "";
+    problem.textContent = error.message;
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});

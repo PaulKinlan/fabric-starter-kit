@@ -35,11 +35,24 @@ const visiting = (name) => {
 };
 
 const gitUrlInput = document.querySelector("#git-url"), gitLabel = document.querySelector("#git-label"), gitCopy = document.querySelector("#git-copy"), viewCode = document.querySelector("#view-code"), openFullscreen = document.querySelector("#open-fullscreen");
+const deployIt = document.querySelector("#deploy-it"), gitDeploy = document.querySelector("#git-deploy");
+const setDeploy = (forkId) => {
+  const href = forkId ? `/_fabric/fork?from=${encodeURIComponent(forkId)}` : "/_fabric/fork";
+  if (gitDeploy) {
+    gitDeploy.href = href;
+    gitDeploy.textContent = forkId ? "Deploy fork" : "Deploy";
+  }
+  if (deployIt) {
+    deployIt.href = href;
+    deployIt.hidden = !forkId;
+  }
+};
 const setGit = (gitUrl, label) => {
   if (gitUrlInput) gitUrlInput.value = `git clone ${gitUrl}`;
   if (gitLabel) gitLabel.textContent = label;
 };
 setGit(location.origin, "Clone this app with Git");
+setDeploy("");
 gitCopy?.addEventListener("click", async () => {
   if (!gitUrlInput) return;
   gitUrlInput.select();
@@ -98,6 +111,7 @@ const applyBundle = (raw) => {
   files = nextFiles;
   visited = "";
   setGit(location.origin, "Clone the base app with Git (publish fork to get a fork Git URL)");
+  setDeploy("");
   bench.classList.remove("alone");
   const editBtn = document.querySelector("#edit-it");
   if (editBtn) editBtn.textContent = "Hide code";
@@ -135,6 +149,7 @@ try {
     visited = change.id;
     visitedRevision = change.revision ?? "";
     setGit(change.gitUrl || `${location.origin}/_fabric/git/forks/${change.id}`, "Clone this fork with Git");
+    setDeploy(change.id);
     if (viewCode) {
       viewCode.href = `/_fabric/changes/${encodeURIComponent(change.id)}`;
       viewCode.hidden = false;
@@ -263,7 +278,10 @@ text.addEventListener("keydown", (event) => {
 text.addEventListener("input", () => {
   const wasDirty = files[currentPath] !== baseline[currentPath];
   files[currentPath] = text.value;
-  if (visited) setGit(location.origin, "Clone the base app with Git (offer your changes to get a fork Git URL)");
+  if (visited) {
+    setGit(location.origin, "Clone the base app with Git (offer your changes to get a fork Git URL)");
+    setDeploy("");
+  }
   visited = "";
   tell.hidden = true;
   updateMeta();
@@ -296,9 +314,12 @@ form.addEventListener("submit", async (event) => {
       }
       if (!response.ok) throw new Error(body.error);
       if (body.gitUrl) setGit(body.gitUrl, "Clone this fork with Git");
+      if (body.id) setDeploy(body.id);
       return document.querySelector("#say").replaceChildren(
         "Published fork. ",
         Object.assign(document.createElement("a"), { href: body.url, textContent: "Open fork" }),
+        " · ",
+        Object.assign(document.createElement("a"), { href: `/_fabric/fork?from=${encodeURIComponent(body.id)}`, textContent: "Deploy" }),
         " · ",
         Object.assign(document.createElement("a"), { href: body.page, textContent: "View code" }),
         `. Keep this private statusUrl to update it: ${body.statusUrl}`,
