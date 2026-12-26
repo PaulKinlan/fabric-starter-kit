@@ -287,16 +287,19 @@ export const forkPage = (origin: string, fromFork: Pull | null) => {
     : `<h1>Fork or deploy this app</h1>
 <p>Every copy comes with the full Fabric kernel, so your deployed app stays editable, forkable, and agent-ready with its own <code>/_fabric</code>, inbox, PRs, accounts, and Git history.</p>`;
   return page("Fork this app", `${headerBlock}
-${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account.</p>
-<div class="copy"><label for="gh-git-url">1. Import this Git URL into a new public GitHub repo</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
+${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account — then Cloudflare imports that same repo (no duplicate repo).</p>
+<div class="copy"><label for="gh-git-url">1. Import this Git URL into a new GitHub repo (public or private)</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
 <p id="gh-copy-status" role="status"></p>
-<form id="gh-watch-form"><label for="gh-repo">2. Enter your new GitHub repo (<code>owner/repo</code> or URL)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
-<label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Deploy to Cloudflare when import completes</label>
-<p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Deploy to Cloudflare</a></p></form>
+<form id="gh-watch-form"><p><strong>2. Connect your new GitHub repo in Cloudflare (no duplicate repo)</strong></p>
+<p>In Cloudflare, choose <strong>Import a repository</strong>, select the GitHub repo you just created, add <code>SETUP_CODE</code> under Variables and Secrets (Step 3 below), and click <strong>Deploy</strong>.</p>
+<p class="actions"><a id="gh-cf-deploy" class="button main" href="https://dash.cloudflare.com/?to=/:account/workers-and-pages/create" target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Connect repo in Cloudflare</a></p>
+<label for="gh-repo">Optional: enter a public <code>owner/repo</code> to auto-open Cloudflare as soon as GitHub finishes importing</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
+<label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Cloudflare Import a repository when import completes</label>
+<p class="actions"><button type="submit" id="gh-watch" class="quiet">Watch public import</button></p></form>
 <p id="gh-status" role="status"></p>
 <div class="copy"><label for="gh-setup-code">3. One-time owner setup code (for Cloudflare's <code>SETUP_CODE</code> secret)</label><input id="gh-setup-code" readonly spellcheck="false"><button type="button" id="gh-setup-copy" class="main">Copy setup code</button></div>
 <p class="actions"><button type="button" id="gh-setup-regen" class="quiet">New code</button> <span id="gh-setup-status" role="status"></span></p>
-<p>Paste this into <code>SETUP_CODE</code> on Cloudflare — every other setting already uses safe defaults (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`)}
+<p>In Cloudflare's deploy screen, open <strong>Variables and Secrets</strong>, add a secret named <code>SETUP_CODE</code> with this value (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed — everything else uses safe defaults). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`)}
 <div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
 <h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
 cd my-app

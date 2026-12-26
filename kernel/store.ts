@@ -347,10 +347,19 @@ export class Kernel extends DurableObject<Env> {
     // and carry forward any explicit non-app/ edits or deletions made against the fork's base.
     const merged: Files = Object.fromEntries(Object.entries(liveFiles).filter(([path]) => !inApp(path)));
     for (const [path, hash] of Object.entries(pullFiles)) if (inApp(path)) merged[path] = hash;
+    const explicitNonApp = new Set<string>();
     for (const path of differing(baseFiles, pullFiles)) {
       if (inApp(path)) continue;
+      explicitNonApp.add(path);
       if (Object.hasOwn(pullFiles, path)) merged[path] = pullFiles[path];
       else delete merged[path];
+    }
+    const slug = forkSlug(row.note, row.public_id);
+    for (const path of ["wrangler.jsonc", "package.json"]) {
+      if (explicitNonApp.has(path) || !Object.hasOwn(merged, path)) continue;
+      const before = this.text(merged[path]);
+      const updated = before.replace(/^(\s*"name"\s*:\s*)"[^"]*"/m, `$1"${slug}"`);
+      if (updated !== before) merged[path] = await this.keep(updated);
     }
     const sorted = Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1));
     const blobs = Object.fromEntries(sorted.map(([path, hash]) => [path, this.rows<{ git: string }>("SELECT git FROM files WHERE hash = ?", hash)[0].git]));
@@ -964,6 +973,13 @@ export class Kernel extends DurableObject<Env> {
   async takeSetting(key: string): Promise<string | null> { const value = await this.getSetting(key); await this.ctx.storage.delete(`sign-in:${key}`); return value; }
 }
 
+function forkSlug(note: string, publicId: string): string {
+  const firstLine = (note ?? "").trim().split("\n")[0];
+  const head = firstLine.split(/[:—–]| - /)[0] || firstLine;
+  const slug = head.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+  if (!slug || slug === "fabric-starter-kit") return `fabric-${publicId.slice(0, 8)}`;
+  return slug.length < 3 ? `${slug}-${publicId.slice(0, 6)}` : slug;
+}
 const isReplyMessage = (m: Message) => m.is_reply === 1 || (m.is_reply == null && m.by !== "sender");
 const differing = (a: Files, b: Files) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((path) => (Object.hasOwn(a, path) ? a[path] : null) !== (Object.hasOwn(b, path) ? b[path] : null)).sort();
 const revisionOf = (files: Files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));

@@ -20,6 +20,7 @@ const parseRepo = (raw) => {
 };
 
 const SPLIT_FEATURES = "split,splitposition=right,splitsize=55,noopener,noreferrer";
+const CF_IMPORT_URL = "https://dash.cloudflare.com/?to=/:account/workers-and-pages/create";
 
 importOpenBtn?.addEventListener("click", () => {
   const url = gitUrlInput?.value || panel?.dataset.gitUrl || "";
@@ -30,8 +31,8 @@ importOpenBtn?.addEventListener("click", () => {
   const finish = (copied) => {
     if (copyStatus) {
       copyStatus.textContent = copied
-        ? "Copied Git URL and opened GitHub Importer side-by-side (or in a new tab). Paste it, pick a public repo name, then enter owner/repo below."
-        : "Opened GitHub Importer side-by-side (or in a new tab). Copy the Git URL above, paste it there, then enter owner/repo below.";
+        ? "Copied Git URL and opened GitHub Importer side-by-side (or in a new tab). Paste it, pick a repo name (public or private), then connect it in Cloudflare below."
+        : "Opened GitHub Importer side-by-side (or in a new tab). Copy the Git URL above, paste it there, pick a repo name (public or private), then connect it in Cloudflare below.";
     }
     repoInput?.focus({ preventScroll: true });
   };
@@ -73,18 +74,14 @@ const checkRepo = async ({ owner, repo }) => {
     ]);
     if (wranglerRes.ok && appRes.ok) {
       stopWatch();
-      const deployUrl = `https://deploy.workers.cloudflare.com/?url=${encodeURIComponent(`https://github.com/${owner}/${repo}`)}&paid=true`;
-      if (deployLink) {
-        deployLink.href = deployUrl;
-        deployLink.hidden = false;
-      }
+      if (deployLink) deployLink.href = CF_IMPORT_URL;
       if (autoCheck?.checked) {
-        window.open(deployUrl, "_blank", SPLIT_FEATURES);
+        window.open(CF_IMPORT_URL, "_blank", SPLIT_FEATURES);
         if (statusEl) {
-          statusEl.textContent = `Import complete! Opening Deploy to Cloudflare side-by-side for ${owner}/${repo} (or click Deploy to Cloudflare below).`;
+          statusEl.textContent = `Import complete! Opening Cloudflare Import a repository side-by-side — select ${owner}/${repo} and add SETUP_CODE from Step 3.`;
         }
       } else if (statusEl) {
-        statusEl.textContent = `Import complete! Ready to deploy ${owner}/${repo} to Cloudflare.`;
+        statusEl.textContent = `Import complete! Click Connect repo in Cloudflare below and select ${owner}/${repo}.`;
       }
       return;
     }
@@ -98,13 +95,11 @@ const checkRepo = async ({ owner, repo }) => {
 
 repoInput?.addEventListener("input", () => {
   stopWatch();
-  if (deployLink) deployLink.hidden = true;
 });
 
 watchForm?.addEventListener("submit", (event) => {
   event.preventDefault();
   stopWatch();
-  if (deployLink) deployLink.hidden = true;
   const parsed = parseRepo(repoInput?.value);
   if (!parsed) {
     if (statusEl) statusEl.textContent = "Enter a valid GitHub repo like owner/repo or https://github.com/owner/repo.";

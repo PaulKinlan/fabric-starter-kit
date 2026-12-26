@@ -273,6 +273,8 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.ok(forkDeployHtml.includes('id="gh-watch"'));
   assert.ok(forkDeployHtml.includes('id="gh-setup-code"'));
   assert.ok(forkDeployHtml.includes('id="gh-setup-copy"'));
+  assert.ok(forkDeployHtml.includes("https://dash.cloudflare.com/?to=/:account/workers-and-pages/create"));
+  assert.ok(!forkDeployHtml.includes("deploy.workers.cloudflare.com"));
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
   assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
@@ -290,6 +292,9 @@ test("an agent without an account makes an app from the blank page", async () =>
   execFileSync("git", ["-C", smartForkCloneDir, "fsck", "--strict"], { stdio: "pipe" });
   const clonedWrangler = readFileSync(join(smartForkCloneDir, "wrangler.jsonc"), "utf8");
   assert.doesNotMatch(clonedWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "cloned fork wrangler.jsonc omits PASSKEY_HOME and ADDRESSES");
+  assert.match(clonedWrangler, /"name":\s*"a-blank-page"/, "cloned fork wrangler.jsonc auto-slugifies name");
+  const clonedPkg = readFileSync(join(smartForkCloneDir, "package.json"), "utf8");
+  assert.match(clonedPkg, /"name":\s*"a-blank-page"/, "cloned fork package.json auto-slugifies name");
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
   assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));
