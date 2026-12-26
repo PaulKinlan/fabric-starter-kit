@@ -9,7 +9,7 @@
   // Copies the repository's own files into the Worker, so that it can publish them.
   "build": { "command": "node scripts/bundle-source.mjs", "watch_dir": ["app", "kernel/browser"] },
   "vars": {
-    // "off" lets the live app use cookies, localStorage and service workers. Its code could then act as the owner. See agent.md.
+    // "off" lets the live app use cookies, localStorage and service workers. Its code could then act as the owner. See AGENTS.md.
     "APP_SANDBOX": "on",
     // "yes" lets the owner's agents merge, publish, undo and start a stranger's fork. They read strangers' words, so think first.
     "AGENTS_MAY_PUBLISH": "no"

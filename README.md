@@ -2,7 +2,15 @@
 
 A small site that holds its own source. Anyone can read it, fork it and send a change back, and the owner merges with a button. It follows the [Fabric protocol](https://fabric.stevekrouse.com/protocol) by Steve Krouse.
 
-**[agent.md](agent.md)** is the main thing here. Give it to a coding agent and ask for a site. It explains the ideas, the rules and the mistakes to avoid. The rest is an example that works.
+**[AGENTS.md](AGENTS.md)** is the main thing here. Give it to a coding agent and ask for a site. It explains the ideas, the rules and the mistakes to avoid. The rest is an example that works.
+
+## Start from a site
+
+The address of any site made with this kit is all an agent needs:
+
+> Fork https://fabric-starter-kit.kinlan-test.workers.dev and build me a …
+
+Or do it yourself: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-site`.
 
 ## Try it
 
@@ -24,7 +32,7 @@ Then:
 4. Open `/_fabric/admin` and make yourself the owner, with the setup code and a passkey.
 5. Run the pull request as a fork, look at it, then merge it. The live site changes at once.
 6. Undo it.
-7. `git clone https://<your site>/_fabric/git`. The history of the site is there, with your merge in it.
+7. `git clone https://<your site>`. The history of the site is there, with your merge in it.
 
 ## Where the code lives
 
