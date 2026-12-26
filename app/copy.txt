@@ -1,9 +1,10 @@
 // Puts what someone wants into the words for their agent, and copies them.
 const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
+const mainEl = document.querySelector("main"), siteOrigin = mainEl?.dataset.site || new URL(location.href).origin;
 const links = document.querySelectorAll("[data-words]");
 let activeClaimCode = "", activeClaimId = "", activeAccountId = "", activeAccountName = "";
 const basePrompt = () => activeClaimCode
-  ? `Read ${location.origin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${location.origin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${location.origin}/_fabric/agents/claim to get a Bearer token. Then build me …`
+  ? `Read ${siteOrigin}/_fabric first (use curl/HTTP for POST and Authorization: Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${siteOrigin}/_fabric/try#import). My account is ${activeAccountName} (user id ${activeAccountId}) and my one-time claim code is ${activeClaimCode} — POST {"claimCode": "${activeClaimCode}", "name": "<your-agent-name>"} to ${siteOrigin}/_fabric/agents/claim to get a Bearer token. Then build me …`
   : start;
 // Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
 // Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
@@ -41,8 +42,119 @@ const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
   }, 1200);
   window.location.assign(protoUrl);
 };
-want.addEventListener("input", () => { fill(); said.textContent = ""; weave(want.value.trim()); });
+const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+const syncWantSize = () => {
+  if (supportsFieldSizing || !want) return;
+  want.style.height = "auto";
+  want.style.height = `${Math.min(want.scrollHeight, 320)}px`;
+};
+want.addEventListener("input", () => { syncWantSize(); fill(); said.textContent = ""; weave(want.value.trim()); });
+syncWantSize();
 fill();
+
+// Real-time Web Speech API voice input. Uses direct recognition when not sandboxed; opens /_fabric/voice popup when sandboxed.
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const voiceBtn = document.querySelector("#voice-btn");
+const voiceLabel = voiceBtn?.querySelector(".voice-label");
+const voiceStatus = document.querySelector("#voice-status");
+const wantWrap = document.querySelector(".want-wrap");
+let voiceActive = false, voiceRec = null, voicePopup = null, voicePrefix = "", voiceClosePoll = 0;
+
+const setVoiceUI = (active, statusText = "") => {
+  voiceActive = active;
+  voiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
+  voiceBtn?.classList.toggle("listening", active);
+  wantWrap?.classList.toggle("listening", active);
+  if (voiceLabel) voiceLabel.textContent = active ? "Stop" : "Speak";
+  if (voiceStatus) voiceStatus.textContent = statusText;
+};
+
+const applyVoiceTranscript = (finalText, interimText) => {
+  want.value = `${voicePrefix}${finalText}${interimText}`.trimStart();
+  syncWantSize();
+  fill();
+  said.textContent = "";
+  weave(want.value.trim());
+};
+
+const stopVoice = () => {
+  if (voiceClosePoll) { clearInterval(voiceClosePoll); voiceClosePoll = 0; }
+  if (voiceRec) { try { voiceRec.stop(); } catch {} voiceRec = null; }
+  if (voicePopup && !voicePopup.closed) {
+    try { voicePopup.postMessage({ type: "fabric-voice-stop" }, siteOrigin); } catch {}
+    try { voicePopup.close(); } catch {}
+  }
+  voicePopup = null;
+  setVoiceUI(false, "");
+};
+
+if (voiceBtn && SpeechRec) {
+  voiceBtn.hidden = false;
+  addEventListener("message", (event) => {
+    if (!voicePopup || event.source !== voicePopup || event.origin !== siteOrigin) return;
+    const msg = event.data;
+    if (!msg || msg.type !== "fabric-voice") return;
+    if (msg.state === "listening") setVoiceUI(true, "Listening… speak now.");
+    else if (msg.state === "result") {
+      applyVoiceTranscript(msg.finalText || "", msg.interimText || "");
+      setVoiceUI(true, msg.interimText ? `Hearing: “${msg.interimText.trim()}”` : "Listening…");
+    } else if (msg.state === "error") {
+      setVoiceUI(false, msg.error || "Voice input stopped.");
+    } else if (msg.state === "ended") {
+      if (msg.finalText) applyVoiceTranscript(msg.finalText, "");
+      if (voiceClosePoll) { clearInterval(voiceClosePoll); voiceClosePoll = 0; }
+      voicePopup = null;
+      setVoiceUI(false, "");
+    }
+  });
+
+  voiceBtn.addEventListener("click", () => {
+    if (voiceActive) return stopVoice();
+    const existing = want.value.trimEnd();
+    voicePrefix = existing ? `${existing} ` : "";
+    if (window.origin === "null") {
+      voicePopup = window.open(`${siteOrigin}/_fabric/voice`, "fabric-voice", "popup,width=420,height=280");
+      if (!voicePopup) {
+        return setVoiceUI(false, "Pop-up blocked. Allow pop-ups to dictate, or open Your account.");
+      }
+      setVoiceUI(true, "Starting microphone in voice window…");
+      voiceClosePoll = setInterval(() => {
+        if (!voicePopup || voicePopup.closed) {
+          clearInterval(voiceClosePoll);
+          voiceClosePoll = 0;
+          voicePopup = null;
+          setVoiceUI(false, "");
+        }
+      }, 500);
+      return;
+    }
+    voiceRec = new SpeechRec();
+    voiceRec.continuous = true;
+    voiceRec.interimResults = true;
+    voiceRec.lang = navigator.language || "en-US";
+    voiceRec.onstart = () => setVoiceUI(true, "Listening… speak now.");
+    voiceRec.onresult = (event) => {
+      let finalText = "", interimText = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const t = res[0]?.transcript ?? "";
+        if (res.isFinal) finalText += t;
+        else interimText += t;
+      }
+      applyVoiceTranscript(finalText, interimText);
+      setVoiceUI(true, interimText ? `Hearing: “${interimText.trim()}”` : "Listening…");
+    };
+    voiceRec.onerror = (event) => {
+      if (event.error === "no-speech") return;
+      setVoiceUI(false, event.error === "not-allowed" ? "Microphone permission was blocked." : `Voice error: ${event.error}`);
+    };
+    voiceRec.onend = () => {
+      voiceRec = null;
+      setVoiceUI(false, "");
+    };
+    try { voiceRec.start(); } catch (err) { setVoiceUI(false, err?.message || "Could not start microphone."); }
+  });
+}
 // Copies as well, in case the words get lost at a sign-in. At once, because the new tab or app takes the focus that navigator.clipboard needs.
 for (const link of links) link.addEventListener("click", (event) => {
   words.select();
@@ -226,7 +338,7 @@ clearClaimBtn?.addEventListener("click", () => {
 });
 
 // Live agent pairing & activity status on the homepage when signed in.
-const mainEl = document.querySelector("main"), liveBox = document.querySelector("#agent-live");
+const liveBox = document.querySelector("#agent-live");
 const signedIn = mainEl?.dataset.signedIn === "1";
 let waitingForAgent = false, baselineAgentIds = null, baselineForkIds = null, polling = false;
 const markWaitingForAgent = () => {

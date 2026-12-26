@@ -251,7 +251,16 @@ test("an agent without an account makes an app from the blank page", async () =>
   const frontHtml = await (await get("/")).text();
   for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
-  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\""]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
+  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\"", '<textarea id="want"', 'id="voice-btn"', "data-site="]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
+  const voicePageRes = await get("/_fabric/voice");
+  assert.equal(voicePageRes.status, 200);
+  assert.match(voicePageRes.headers.get("content-type"), /text\/html/);
+  assert.doesNotMatch(voicePageRes.headers.get("content-security-policy") ?? "", /\bsandbox\b/);
+  assert.match(voicePageRes.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  assert.ok((await voicePageRes.text()).includes("/_fabric/browser/voice.js"));
+  const voiceJsRes = await get("/_fabric/browser/voice.js");
+  assert.equal(voiceJsRes.status, 200);
+  assert.match(voiceJsRes.headers.get("content-type"), /javascript/);
   assert.match((await get("/copy.js")).headers.get("content-type"), /javascript/);
   const appFavicon = await get("/favicon.svg");
   assert.equal(appFavicon.status, 200);
@@ -383,6 +392,8 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
   assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
   assert.match(acctHtml, /id="prompt-mint"/);
+  assert.match(acctHtml, /<textarea id="prompt-want"/);
+  assert.match(acctHtml, /id="prompt-voice-btn"/);
   assert.ok(acctHtml.includes('href="https://antigravity.google/"'), "account page includes Antigravity launcher");
   for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(acctHtml.includes(`data-protocol="${proto}"`), proto);
 

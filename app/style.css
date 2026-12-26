@@ -11,6 +11,22 @@ main { flex: 1; padding-top: 32px; }
 h1 { font-size: clamp(2rem, 8vw, 3.1rem); line-height: 1.08; letter-spacing: -.03em; margin: 0 0 32px; text-wrap: balance; }
 h2 { font-size: 1.35rem; letter-spacing: -.01em; margin: 48px 0 12px; }
 label { display: block; font-weight: 600; }
+.want-wrap { display: flex; align-items: flex-end; gap: 10px; margin: 6px 0 8px; padding-bottom: 6px; border-bottom: 3px solid var(--indigo); transition: border-color .15s; }
+.want-wrap:focus-within { border-color: var(--weld); box-shadow: 0 3px 0 var(--weld); }
+.want-wrap.listening { border-color: light-dark(#a8263a, #ff7b8f); }
+#want { display: block; flex: 1; min-width: 0; width: 100%; box-sizing: border-box; field-sizing: content; height: auto; min-block-size: 1.6lh; max-block-size: 12lh; margin: 0; padding: 6px 0; font: inherit; font-size: 1.2rem; line-height: 1.45; color: inherit; background: none; border: 0; border-radius: 0; resize: none; overflow-wrap: anywhere; }
+#want:focus-visible { outline: 0; box-shadow: none; }
+#want::placeholder { color: var(--faint); opacity: 1; }
+.voice-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; margin: 0 0 2px; font: inherit; font-size: .88rem; font-weight: 600; color: var(--indigo); background: var(--panel); border: 1.5px solid light-dark(#b9c3dc, #3a4a6e); border-radius: 999px; cursor: pointer; }
+.voice-btn:hover { background: light-dark(#eef1f6, #24304a); }
+.voice-btn .mic-icon { width: 16px; height: 16px; flex: none; }
+.voice-btn.listening { color: #fff; background: #a8263a; border-color: #a8263a; }
+.voice-btn.listening:hover { background: #8f1e30; }
+@media (prefers-reduced-motion: no-preference) {
+  .voice-btn.listening { animation: live-pulse 1.4s ease-in-out infinite; }
+}
+.voice-status { margin: 0 0 16px; font-size: .86rem; color: var(--faint); min-height: 1.2em; }
+.voice-status:empty { margin-bottom: 12px; }
 input { display: block; width: 100%; box-sizing: border-box; min-height: 56px; margin: 6px 0 20px; padding: 8px 0; font: inherit; font-size: 1.2rem; color: inherit; background: none; border: 0; border-bottom: 3px solid var(--indigo); border-radius: 0; }
 input::placeholder { color: var(--faint); opacity: 1; }
 .note { padding: 18px 20px; color: #fff; background: #2f3f9e; border-radius: 16px; }

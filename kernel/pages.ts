@@ -177,7 +177,11 @@ export const accountPage = (host: string, me: { id: string; name: string; passke
 ${claimSignedIn}
 ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your passkey stays in this browser, so agents can never sign in as you or touch owner settings. Without a code, your agent requests pairing and waits for you to click Approve and copy back a confirmation code (2 steps). Generate a one-time <code>FSK-…</code> code here to let it pair and publish scoped forks/PRs/inbox messages in 1 step. You can revoke it anytime below.</p>
 <label for="prompt-want">What do you want to make?</label>
-<input id="prompt-want" autocomplete="off" placeholder="a packing list my family can share">
+<div class="want-row">
+<textarea id="prompt-want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
+<button type="button" id="prompt-voice-btn" class="voice-btn" aria-pressed="false" aria-label="Dictate what you want to make" hidden><span class="voice-label">Speak</span></button>
+</div>
+<p id="prompt-voice-status" class="voice-status" role="status"></p>
 <p class="actions"><button id="prompt-mint" class="main" type="button">Generate one-time claim code &amp; prompt</button></p>
 <div id="prompt-box" hidden>
 <label for="prompt-text">Paste this to your agent</label>
@@ -227,6 +231,38 @@ ${section("claim", "Option 2: Redeem a one-time FSK-… claim code (1-step)", `<
 <label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
 <button class="main">Claim Bearer token</button></form>
 <div id="pair-claim-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/claim</code>. The token also works with contributor MCP at <code>${escape(origin)}/_fabric/mcp</code>.`)}`, { script: "pair.js" });
+
+export const voicePage = (host: string) => {
+  const headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Voice input — ${escape(host)}</title>
+<link rel="icon" href="/_fabric/browser/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/_fabric/browser/style.css">
+<script type="module" src="/_fabric/browser/voice.js"></script>
+</head>
+<body class="voice-popup">
+<main>
+<h1>Voice input</h1>
+<p class="voice-sub">Dictating into <strong>${escape(host)}</strong>. Your words stream back in real time.</p>
+<p class="voice-state"><span id="voice-dot" class="live-dot voice-dot" aria-hidden="true"></span><span id="voice-live-status" role="status">Starting microphone…</span></p>
+<div class="voice-transcript" aria-live="polite"><span id="voice-final"></span><span id="voice-interim" class="voice-interim"></span></div>
+<div class="actions">
+<button type="button" id="voice-toggle" class="main">Start microphone</button>
+<button type="button" id="voice-done" class="quiet">Done</button>
+</div>
+</main>
+</body>
+</html>`, { headers });
+};
 
 export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>

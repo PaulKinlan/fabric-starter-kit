@@ -3,7 +3,7 @@
 import { accountStep, humanClaimCode, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { isUuid, readBody, Refused, senderOf, sha256 } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, signInPage, tryPage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, signInPage, tryPage, voicePage } from "./pages.ts";
 import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -174,6 +174,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
 
   if (area === "account") return account(request, env, url, store, first ?? "");
+  if (area === "voice" && !first && get) return voicePage(url.host);
   if (area === "agents") return agents(request, url, store, first ?? "", sender);
   if (area === "mcp") {
     const agent = await resolveVisitorAgent(request, store);

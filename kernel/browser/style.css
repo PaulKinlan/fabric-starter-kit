@@ -52,6 +52,24 @@ button.quiet, .button.quiet { min-height: 44px; padding: 8px 12px; border-color:
 .import-panel label { margin: 0 0 6px; font-size: 0.9rem; }
 .import-panel textarea { margin: 0; font: 13px/1.45 ui-monospace, "Cascadia Code", Menlo, monospace; min-height: 110px; background: var(--cloth); }
 .import-panel .actions { margin: 8px 0 0; }
+.want-row { display: flex; align-items: flex-end; gap: 8px; }
+.want-row textarea { flex: 1; field-sizing: content; width: 100%; height: auto; min-block-size: 2.2lh; max-block-size: 10lh; margin-top: 6px; resize: none; }
+.voice-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; font-size: 0.9rem; border-radius: 999px; }
+.voice-btn.listening { color: #fff; background: var(--madder); border-color: var(--madder); }
+.voice-status { margin: 6px 0 0; font-size: 0.86rem; color: var(--faint); }
+.voice-status:empty { display: none; }
+.voice-popup main { max-width: 460px; padding: 20px; }
+.voice-popup h1 { font-size: 1.4rem; margin: 0 0 6px; }
+.voice-sub { margin: 0 0 14px; font-size: 0.9rem; color: var(--faint); }
+.voice-state { display: flex; align-items: center; gap: 8px; font-weight: 600; margin: 0 0 10px; }
+.voice-dot { background: var(--faint); animation: none; }
+.voice-dot.listening { background: var(--madder); }
+@media (prefers-reduced-motion: no-preference) {
+  .voice-dot.listening { animation: live-pulse 1.2s ease-in-out infinite; }
+  .voice-btn.listening { animation: live-pulse 1.4s ease-in-out infinite; }
+}
+.voice-transcript { min-height: 92px; padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 1.05rem; line-height: 1.45; overflow-wrap: anywhere; }
+.voice-interim { color: var(--faint); font-style: italic; }
 .none { color: var(--faint); }
 .list { list-style: none; padding: 0; margin: 12px 0; } .list li { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } .list li:last-child { border: 0; } .list li > span { display: block; }
 .list form { display: flex; align-items: center; gap: 14px; } .list form > div { flex: 1; min-width: 0; } .list form > div > span { display: block; } .list form button { flex: none; }

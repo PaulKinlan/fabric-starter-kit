@@ -188,7 +188,65 @@ for (const link of promptLinks) {
   });
 }
 
-promptWant?.addEventListener("input", updatePrompt);
+const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+const syncPromptWantSize = () => {
+  if (supportsFieldSizing || !promptWant) return;
+  promptWant.style.height = "auto";
+  promptWant.style.height = `${Math.min(promptWant.scrollHeight, 260)}px`;
+};
+promptWant?.addEventListener("input", () => { syncPromptWantSize(); updatePrompt(); });
+syncPromptWantSize();
+
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const promptVoiceBtn = document.querySelector("#prompt-voice-btn");
+const promptVoiceLabel = promptVoiceBtn?.querySelector(".voice-label");
+const promptVoiceStatus = document.querySelector("#prompt-voice-status");
+let promptVoiceRec = null, promptVoiceActive = false, promptVoicePrefix = "";
+const setPromptVoiceUI = (active, status = "") => {
+  promptVoiceActive = active;
+  promptVoiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
+  promptVoiceBtn?.classList.toggle("listening", active);
+  if (promptVoiceLabel) promptVoiceLabel.textContent = active ? "Stop" : "Speak";
+  if (promptVoiceStatus) promptVoiceStatus.textContent = status;
+};
+if (promptVoiceBtn && promptWant && SpeechRec) {
+  promptVoiceBtn.hidden = false;
+  promptVoiceBtn.addEventListener("click", () => {
+    if (promptVoiceActive && promptVoiceRec) {
+      try { promptVoiceRec.stop(); } catch {}
+      return;
+    }
+    const existing = promptWant.value.trimEnd();
+    promptVoicePrefix = existing ? `${existing} ` : "";
+    promptVoiceRec = new SpeechRec();
+    promptVoiceRec.continuous = true;
+    promptVoiceRec.interimResults = true;
+    promptVoiceRec.lang = navigator.language || "en-US";
+    promptVoiceRec.onstart = () => setPromptVoiceUI(true, "Listening… speak now.");
+    promptVoiceRec.onresult = (event) => {
+      let finalText = "", interimText = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const t = res[0]?.transcript ?? "";
+        if (res.isFinal) finalText += t;
+        else interimText += t;
+      }
+      promptWant.value = `${promptVoicePrefix}${finalText}${interimText}`.trimStart();
+      syncPromptWantSize();
+      updatePrompt();
+      setPromptVoiceUI(true, interimText ? `Hearing: “${interimText.trim()}”` : "Listening…");
+    };
+    promptVoiceRec.onerror = (event) => {
+      if (event.error === "no-speech") return;
+      setPromptVoiceUI(false, event.error === "not-allowed" ? "Microphone permission was blocked." : `Voice error: ${event.error}`);
+    };
+    promptVoiceRec.onend = () => {
+      promptVoiceRec = null;
+      setPromptVoiceUI(false, "");
+    };
+    try { promptVoiceRec.start(); } catch (err) { setPromptVoiceUI(false, err?.message || "Could not start microphone."); }
+  });
+}
 
 on("#prompt-mint", "click", trying(async (event) => {
   const btn = event.currentTarget;
