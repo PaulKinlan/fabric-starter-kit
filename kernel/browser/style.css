@@ -51,27 +51,28 @@ summary { cursor: pointer; padding: 11px 0; font-weight: 600; overflow-wrap: any
 .copy { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; margin: 0 0 20px; } .copy label { grid-column: 1 / -1; margin: 0; } .copy input { margin: 0; font-family: ui-monospace, monospace; }
 blockquote { margin: 16px 0; padding: 12px 16px; background: var(--panel); border-radius: 8px; }
 .done { padding: 12px 16px; background: color-mix(in srgb, var(--green) 14%, var(--panel)); border-radius: 8px; } #problem:not(:empty) { color: var(--madder); font-weight: 600; } #say { overflow-wrap: anywhere; }
-main:has(.bench) { max-width: none; width: 100%; box-sizing: border-box; padding: 14px 18px 20px; }
-.try-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; margin-bottom: 10px; }
+body:has(.bench) { display: flex; flex-direction: column; min-height: 100dvh; }
+main:has(.bench) { flex: 1; display: flex; flex-direction: column; max-width: none; width: 100%; box-sizing: border-box; padding: 12px 18px 16px; min-height: 0; }
+.try-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
 .try-title { min-width: 0; flex: 1 1 320px; }
-.try-title h1 { font-size: 1.25rem; line-height: 1.25; margin: 0 0 2px; letter-spacing: -0.02em; }
-.try-title p { margin: 0; font-size: 0.9rem; color: var(--faint); max-width: 72ch; }
+.try-title h1 { font-size: 1.2rem; line-height: 1.2; margin: 0 0 2px; letter-spacing: -0.02em; }
+.try-title p { margin: 0; font-size: 0.85rem; color: var(--faint); max-width: 80ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .try-head .actions { margin: 0; gap: 8px; }
-.try-head :is(button, .button), .try-git button { min-height: 36px; padding: 6px 12px; font-size: 0.9rem; border-radius: 7px; }
-.try-git { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
-.try-git label { margin: 0; font-size: 0.85rem; color: var(--faint); white-space: nowrap; }
-.try-git input { flex: 1 1 260px; width: auto; min-height: 34px; padding: 5px 10px; margin: 0; font: 13px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; background: var(--cloth); border: 1px solid var(--line); border-radius: 6px; }
-.bench { display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(0, 1.05fr); height: calc(100dvh - 188px); min-height: 520px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.try-head :is(button, .button), .try-git button, .try-git button.quiet { min-height: 34px; padding: 5px 12px; font-size: 0.88rem; border-radius: 7px; }
+.try-git { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 10px; padding: 5px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.try-git label { margin: 0; font-size: 0.82rem; color: var(--faint); white-space: nowrap; }
+.try-git input { flex: 1 1 260px; width: auto; min-height: 32px; padding: 4px 10px; margin: 0; font: 12.5px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; background: var(--cloth); border: 1px solid var(--line); border-radius: 6px; }
+.bench { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(0, 1.05fr); height: calc(100dvh - 186px); min-height: 460px; max-height: calc(100dvh - 186px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .bench.alone { grid-template-columns: minmax(0, 1fr); }
 .bench.alone .ide-files, .bench.alone .ide-editor { display: none; }
 .ide-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ide-files { background: color-mix(in srgb, var(--cloth) 55%, var(--panel)); border-right: 1px solid var(--line); }
 .ide-editor { border-right: 1px solid var(--line); background: var(--panel); }
-.ide-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; min-height: 42px; box-sizing: border-box; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--cloth) 40%, var(--panel)); font-size: 0.85rem; font-weight: 600; }
+.ide-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; height: 46px; box-sizing: border-box; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--cloth) 40%, var(--panel)); font-size: 0.85rem; font-weight: 600; flex: none; }
 .ide-pane-head code { font: 13px/1.3 ui-monospace, "Cascadia Code", Menlo, monospace; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ide-pane-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .ide-meta { font-size: 0.8rem; font-weight: 500; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ide-btn { min-height: 32px; padding: 4px 10px; font-size: 0.85rem; border-radius: 6px; white-space: nowrap; }
+button.ide-btn, button.ide-btn.quiet, .button.ide-btn { min-height: 30px; padding: 4px 10px; font-size: 0.82rem; border-radius: 6px; white-space: nowrap; }
 #file-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 #file-list button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font: 13.5px/1.35 ui-monospace, "Cascadia Code", Menlo, monospace; font-weight: 400; text-align: left; cursor: pointer; transition: background 150ms ease, color 150ms ease; }
 #file-list button:hover { background: color-mix(in srgb, var(--indigo) 8%, transparent); }
@@ -93,7 +94,8 @@ main:has(.bench) { max-width: none; width: 100%; box-sizing: border-box; padding
 .columns { display: flex; flex-wrap: wrap; gap: 0 20px; } .columns .panel { margin: 12px 0; } .columns > * { flex: 1 1 280px; } main > ul:not(.list) li, .panel > ul:not(.list) li { margin: 6px 0; }
 .check { display: flex; gap: 10px; align-items: center; } .check input { width: 24px; min-height: 24px; margin: 0; flex: none; }
 @media (width < 1040px) {
-  .bench { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(420px, 1fr); height: auto; min-height: 0; }
+  .try-title p { white-space: normal; }
+  .bench { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(420px, 1fr); height: auto; min-height: 0; max-height: none; }
   .ide-files { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--line); }
   #file-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; }
   #file-list li { flex: none; }
