@@ -2,7 +2,7 @@
 
 A small site that holds its own source. Anyone can read it, fork it and send a change back, and the owner merges with a button. It follows the [Fabric protocol](https://fabric.stevekrouse.com/protocol) by Steve Krouse.
 
-**[agent.md](agent.md)** is the main thing here. Give it to a coding agent and ask for a site. It explains the ideas, the rules and the mistakes to avoid. The rest is an example that works.
+**[AGENTS.md](AGENTS.md)** is the main thing here. Give it to a coding agent and ask for a site. It explains the ideas, the rules and the mistakes to avoid. The rest is an example that works.
 
 ## Try it
 

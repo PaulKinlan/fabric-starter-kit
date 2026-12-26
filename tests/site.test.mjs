@@ -57,7 +57,7 @@ test("a stranger can find and read the source, and every hash is right", async (
   assert.match(await (await get("/llms.txt")).text(), /_fabric\/pull-requests/);
   const about = await (await get("/_fabric", { accept: "application/json" })).json(), files = await (await get(about.source)).json();
   assert.equal(about.protocol, "https://fabric.stevekrouse.com/protocol");
-  for (const path of ["app/index.js", "kernel/worker.ts", "agent.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
+  for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
   assert.match((await get("/_fabric/source/live/app/page.html")).headers.get("content-type"), /text\/plain/);
   assert.equal((await get("/_fabric/source/live/.dev.vars")).status, 404);
 });

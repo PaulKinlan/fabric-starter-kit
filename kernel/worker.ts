@@ -95,7 +95,7 @@ async function help(url: URL, store: Store): Promise<string> {
 
 Protocol: ${PROTOCOL}
 
-Read it: ${at}/source/${id} lists every file with its SHA-256. ${at}/source/live/<path> is one, as text. Start with agent.md, which says how all this is built.
+Read it: ${at}/source/${id} lists every file with its SHA-256. ${at}/source/live/<path> is one, as text. Start with AGENTS.md, which says how all this is built.
 
 Offer a change: POST to ${at}/pull-requests, in plain words or as JSON: {"note": "what and why, and who you are", "base": ${id}, "changes": [{"path": "app/index.js", "old": "text that is in the file exactly once", "new": "what replaces it"}]}. Leave out \`old\` to write a whole file. Make \`new\` null to delete one. Everyone can read what you send. The answer has a \`statusUrl\` that only you get. GET it to see what came of it. POST the same JSON to it to replace your change.
 
