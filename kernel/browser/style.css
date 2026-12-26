@@ -82,7 +82,7 @@ summary { cursor: pointer; padding: 11px 0; font-weight: 600; overflow-wrap: any
 .copy { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; margin: 0 0 20px; } .copy label { grid-column: 1 / -1; margin: 0; } .copy input { margin: 0; font-family: ui-monospace, monospace; }
 blockquote { margin: 16px 0; padding: 12px 16px; background: var(--panel); border-radius: 8px; }
 .done { padding: 12px 16px; background: color-mix(in srgb, var(--green) 14%, var(--panel)); border-radius: 8px; } #problem:not(:empty) { color: var(--madder); font-weight: 600; } #say { overflow-wrap: anywhere; }
-body:has(.bench) { display: flex; flex-direction: column; min-height: 100dvh; }
+body:has(.bench) { display: flex; flex-direction: column; height: 100dvh; min-height: 100dvh; }
 main:has(.bench) { flex: 1; display: flex; flex-direction: column; max-width: none; width: 100%; box-sizing: border-box; padding: 12px 18px 16px; min-height: 0; }
 .try-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
 .try-title { min-width: 0; flex: 1 1 320px; }
@@ -93,9 +93,13 @@ main:has(.bench) { flex: 1; display: flex; flex-direction: column; max-width: no
 .try-git { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 10px; padding: 5px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .try-git label { margin: 0; font-size: 0.82rem; color: var(--faint); white-space: nowrap; }
 .try-git input { flex: 1 1 260px; width: auto; min-height: 32px; padding: 4px 10px; margin: 0; font: 12.5px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; background: var(--cloth); border: 1px solid var(--line); border-radius: 6px; }
-.bench { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(0, 1.05fr); height: calc(100dvh - 186px); min-height: 460px; max-height: calc(100dvh - 186px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.bench.alone { grid-template-columns: minmax(0, 1fr); }
+.bench { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(0, 1.05fr); grid-template-rows: minmax(0, 1fr); min-height: 460px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.bench.alone { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: max(540px, calc(100dvh - 230px)); }
 .bench.alone .ide-files, .bench.alone .ide-editor { display: none; }
+body.try-fullscreen { height: 100dvh; overflow: hidden; }
+body.try-fullscreen :is(header, .try-head, .try-git, #import-panel, #tell, .ide-files, .ide-editor) { display: none !important; }
+body.try-fullscreen main:has(.bench) { padding: 0; height: 100dvh; }
+body.try-fullscreen .bench { border: 0; border-radius: 0; min-height: 0; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .ide-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ide-files { background: color-mix(in srgb, var(--cloth) 55%, var(--panel)); border-right: 1px solid var(--line); }
 .ide-editor { border-right: 1px solid var(--line); background: var(--panel); }
@@ -125,21 +129,24 @@ button.ide-btn, button.ide-btn.quiet, .button.ide-btn { min-height: 30px; paddin
 .columns { display: flex; flex-wrap: wrap; gap: 0 20px; } .columns .panel { margin: 12px 0; } .columns > * { flex: 1 1 280px; } main > ul:not(.list) li, .panel > ul:not(.list) li { margin: 6px 0; }
 .check { display: flex; gap: 10px; align-items: center; } .check input { width: 24px; min-height: 24px; margin: 0; flex: none; }
 @media (width < 1040px) {
+  body:has(.bench:not(.alone)):not(.try-fullscreen) { height: auto; min-height: 100dvh; }
   .try-title p { white-space: normal; }
-  .bench { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(420px, 1fr); height: auto; min-height: 0; max-height: none; }
-  .ide-files { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--line); }
-  #file-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; }
-  #file-list li { flex: none; }
-  #file-list button { width: auto; }
-  .ide-editor textarea[name=text] { min-height: 360px; }
-  .ide-preview #fork { min-height: 420px; }
+  .bench:not(.alone) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(420px, 1fr); height: auto; min-height: 0; max-height: none; }
+  .bench:not(.alone) .ide-files { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--line); }
+  .bench:not(.alone) #file-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; }
+  .bench:not(.alone) #file-list li { flex: none; }
+  .bench:not(.alone) #file-list button { width: auto; }
+  .bench:not(.alone) .ide-editor textarea[name=text] { min-height: 360px; }
+  .bench:not(.alone) .ide-preview #fork { min-height: 420px; }
+  .bench.alone { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .bench.alone .ide-preview #fork { flex: 1; height: 100%; min-height: 0; }
 }
 @media (width < 720px) {
-  .bench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; }
-  .ide-preview { order: -1; border-bottom: 1px solid var(--line); }
-  .ide-preview #fork { height: 52dvh; min-height: 300px; }
-  .ide-editor { border-right: 0; }
-  .ide-editor textarea[name=text] { min-height: 280px; }
+  .bench:not(.alone) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; }
+  .bench:not(.alone) .ide-preview { order: -1; border-bottom: 1px solid var(--line); }
+  .bench:not(.alone) .ide-preview #fork { height: 52dvh; min-height: 300px; }
+  .bench:not(.alone) .ide-editor { border-right: 0; }
+  .bench:not(.alone) .ide-editor textarea[name=text] { min-height: 280px; }
   .try-git { padding: 8px; }
 }
 @media (width < 520px) { .columns { margin-inline: -8px; } .columns .panel { margin-inline: 0; } .copy { grid-template-columns: 1fr; } .copy button { width: 100%; } .panel { margin-inline: -8px; padding: 18px 16px; } }

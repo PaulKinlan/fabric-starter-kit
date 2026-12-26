@@ -493,6 +493,7 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
   const tryHtml = await (await get("/_fabric/try")).text();
   assert.match(tryHtml, /id="import-panel"/);
   assert.match(tryHtml, /value="fork">Publish fork</);
+  assert.match(tryHtml, /id="fullscreen-preview"/);
 
   // Sandboxed Origin: null rejects cookie-only auth on /_fabric/account/activity.
   assert.equal((await get("/_fabric/account/activity", { origin: "null", cookie: account })).status, 401);

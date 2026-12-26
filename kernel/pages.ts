@@ -293,7 +293,7 @@ export const tryPage = () => page("Try a change", `<div class="try-head">
 </div>
 </form>
 <section class="ide-pane ide-preview" aria-label="Live preview">
-<div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button></div></div>
+<div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button><button id="fullscreen-preview" class="ide-btn quiet" type="button" aria-pressed="false">Fullscreen</button></div></div>
 <iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms" src="/_fabric/browser/fork.html"></iframe>
 </section>
 </div>`, { script: "try.js" });

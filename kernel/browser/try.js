@@ -238,6 +238,18 @@ fileList.addEventListener("keydown", (event) => {
 renderFileList();
 selectFile(currentPath);
 reloadPreview?.addEventListener("click", run);
+const fullscreenBtn = document.querySelector("#fullscreen-preview");
+const setFullscreen = (on) => {
+  document.body.classList.toggle("try-fullscreen", on);
+  if (fullscreenBtn) {
+    fullscreenBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    fullscreenBtn.textContent = on ? "Exit fullscreen" : "Fullscreen";
+  }
+};
+fullscreenBtn?.addEventListener("click", () => setFullscreen(!document.body.classList.contains("try-fullscreen")));
+addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.body.classList.contains("try-fullscreen")) setFullscreen(false);
+});
 text.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
     event.preventDefault();
