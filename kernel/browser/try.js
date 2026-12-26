@@ -1,7 +1,10 @@
 // The page at /_fabric/try. It holds the edited files and hands them to fork.html, a sandboxed frame that runs them.
 // It never runs the code itself: this page is on the site's own origin, where the owner may be signed in.
 const form = document.querySelector("#edit"), frame = document.querySelector("#fork"), about = document.querySelector("#about");
-const { path, text, note } = form.elements;
+const { text, note } = form.elements;
+const fileList = document.querySelector("#file-list"), fileCount = document.querySelector("#file-count");
+const activeFileEl = document.querySelector("#active-file"), editorMeta = document.querySelector("#editor-meta");
+const reloadPreview = document.querySelector("#reload-preview"), bench = document.querySelector(".bench");
 const say = (words) => { document.querySelector("#say").textContent = words; };
 const json = async (response) => {
   const answer = await response.json();
@@ -21,8 +24,13 @@ const visiting = (name) => {
   about.textContent = "Someone sent you this. It runs inside your browser and can't reach this site or your data. What you put in is gone when you reload.";
   const bar = document.querySelector("#visiting"), said = bar.querySelector("[role=status]");
   bar.hidden = false;
-  document.querySelector(".bench").classList.add("alone");
-  document.querySelector("#edit-it").addEventListener("click", () => { document.querySelector(".bench").classList.remove("alone"); form.scrollIntoView(); path.focus({ preventScroll: true }); });
+  bench.classList.add("alone");
+  const editBtn = document.querySelector("#edit-it");
+  editBtn.addEventListener("click", () => {
+    const alone = bench.classList.toggle("alone");
+    editBtn.textContent = alone ? "Edit code" : "Hide code";
+    if (!alone) text.focus({ preventScroll: true });
+  });
   document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
 };
 
@@ -68,16 +76,104 @@ try {
 const changes = () => [...new Set([...Object.keys(live.files), ...Object.keys(files)])].filter((name) => files[name] !== live.files[name]).map((name) => ({ path: name, new: files[name] ?? null }));
 const run = () => frame.contentWindow.postMessage({ files, data: live.data }, "*"); // It has no origin to name.
 
-const show = () => { text.value = files[path.value] ?? ""; };
-path.append(...Object.keys(files).sort().map((name) => new Option(name)));
-path.value = "app/index.js";
-show();
-path.addEventListener("change", show);
+const baseline = { ...files };
+let currentPath = Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "";
+
+const fileIcon = () => {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "file-icon");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linejoin", "round");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M3.5 2h6l3 3v9h-9V2zm6 0v3h3");
+  svg.append(p);
+  return svg;
+};
+
+const updateMeta = () => {
+  if (!editorMeta) return;
+  const content = files[currentPath] ?? "";
+  const lines = content ? content.split("\n").length : 0;
+  editorMeta.textContent = `${lines} ${lines === 1 ? "line" : "lines"}`;
+};
+
+const updateSelectedState = () => {
+  for (const btn of fileList.querySelectorAll("button[data-path]")) {
+    btn.setAttribute("aria-selected", btn.dataset.path === currentPath ? "true" : "false");
+  }
+};
+
+const selectFile = (name) => {
+  currentPath = name;
+  if (activeFileEl) activeFileEl.textContent = name;
+  text.value = files[name] ?? "";
+  updateMeta();
+  updateSelectedState();
+};
+
+const renderFileList = () => {
+  const names = Object.keys(files).sort();
+  if (fileCount) fileCount.textContent = `${names.length}`;
+  fileList.replaceChildren(...names.map((name) => {
+    const li = document.createElement("li");
+    li.setAttribute("role", "none");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", name === currentPath ? "true" : "false");
+    btn.dataset.path = name;
+    btn.title = name;
+    const label = document.createElement("span");
+    label.className = "file-name";
+    label.textContent = name.replace(/^app\//, "");
+    btn.append(fileIcon(), label);
+    if (files[name] !== baseline[name]) {
+      const dot = document.createElement("span");
+      dot.className = "file-dot";
+      dot.setAttribute("aria-label", "Modified");
+      btn.append(dot);
+    }
+    btn.addEventListener("click", () => selectFile(name));
+    li.append(btn);
+    return li;
+  }));
+};
+
+fileList.addEventListener("keydown", (event) => {
+  if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
+  const buttons = [...fileList.querySelectorAll("button[data-path]")];
+  const idx = buttons.findIndex((b) => b.dataset.path === currentPath);
+  if (idx < 0 || !buttons.length) return;
+  event.preventDefault();
+  const delta = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+  const next = buttons[(idx + delta + buttons.length) % buttons.length];
+  selectFile(next.dataset.path);
+  next.focus();
+});
+
+renderFileList();
+selectFile(currentPath);
+reloadPreview?.addEventListener("click", run);
+text.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    run();
+  }
+});
 text.addEventListener("input", () => {
-  files[path.value] = text.value;
+  const wasDirty = files[currentPath] !== baseline[currentPath];
+  files[currentPath] = text.value;
   if (visited) setGit(location.origin, "Clone the base app with Git (offer your changes to get a fork Git URL)");
   visited = "";
   tell.hidden = true;
+  updateMeta();
+  const isDirty = files[currentPath] !== baseline[currentPath];
+  if (wasDirty !== isDirty) renderFileList();
 });
 if (location.search === "?owner") document.querySelector("#publish").hidden = false;
 

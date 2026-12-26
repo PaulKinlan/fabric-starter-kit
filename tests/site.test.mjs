@@ -231,6 +231,8 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.equal(readFileSync(join(forkCloneDir, "app/page.html"), "utf8"), readFileSync("app/page.html", "utf8"));
   const tryHtml = await (await get("/_fabric/try")).text();
   assert.ok(tryHtml.includes('id="git-bar"') && tryHtml.includes('id="git-url"'), "/_fabric/try shows git clone bar");
+  assert.ok(tryHtml.includes('id="file-list"') && tryHtml.includes('id="active-file"') && tryHtml.includes('id="fork"'), "/_fabric/try renders 3-column IDE");
+  assert.ok(!tryHtml.includes('<select name="path">'), "/_fabric/try replaces select dropdown with file list");
   const changeHtml = await (await get(`/_fabric/changes/${made.id}`)).text();
   assert.ok(changeHtml.includes(`git clone ${site}/_fabric/git/forks/${made.id}`), "change page shows fork git clone command");
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);

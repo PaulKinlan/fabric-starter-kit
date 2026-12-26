@@ -208,19 +208,27 @@ ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" req
 <button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
 <p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js" });
 
-export const tryPage = () => page("Try a change", `<h1 id="name">Try a change</h1>
-<p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p>
-<p class="actions" id="visiting" hidden><button id="edit-it">Change it</button> <button id="share-it">Copy the link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></p>
-<div class="copy" id="git-bar"><label for="git-url" id="git-label">Clone with Git</label><input id="git-url" readonly spellcheck="false"><button id="git-copy" type="button">Copy git clone</button></div>
-<div id="tell" hidden><p>Something went wrong in this app. Whoever made it, and this site's owner, would get these words:</p><pre></pre><p class="actions"><button>Tell them</button> <span role="status"></span></p></div>
+export const tryPage = () => page("Try a change", `<div class="try-head">
+<div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>
+<div class="actions" id="visiting" hidden><button id="edit-it" class="main" type="button">Edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
+</div>
+<div class="try-git" id="git-bar"><label for="git-url" id="git-label">Clone with Git</label><input id="git-url" readonly spellcheck="false"><button id="git-copy" class="quiet" type="button">Copy git clone</button></div>
+<div id="tell" hidden><p>Something went wrong in this app. Whoever made it, and this site's owner, would get these words:</p><pre></pre><p class="actions"><button type="button">Tell them</button> <span role="status"></span></p></div>
 <div class="bench">
-<form id="edit">
-<label>File <select name="path"></select></label>
-<label>Code <textarea name="text" rows="18" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
-<div class="actions"><button class="main" name="do" value="run">Run it</button> <button name="do" value="link">Copy a link to this fork</button></div>
-<label>What did you change, and why?<input name="note" maxlength="200"></label>
-<div class="actions"><button name="do" value="offer">Offer it as a pull request</button> <button name="do" value="publish" id="publish" hidden>Publish it now</button></div>
+<aside class="ide-pane ide-files" aria-label="Files">
+<div class="ide-pane-head"><span>Files</span><span id="file-count" class="ide-meta"></span></div>
+<ul id="file-list" role="listbox" aria-label="App files"></ul>
+</aside>
+<form id="edit" class="ide-pane ide-editor">
+<div class="ide-pane-head"><code id="active-file">app/index.js</code><div class="ide-pane-actions"><span id="editor-meta" class="ide-meta"></span><button class="main ide-btn" name="do" value="run">Run</button></div></div>
+<textarea name="text" aria-label="File code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+<div class="ide-footer">
+<div class="ide-offer-row"><input name="note" aria-label="What did you change, and why?" placeholder="What did you change, and why?" maxlength="200"><button class="ide-btn quiet" name="do" value="link">Share link</button><button class="ide-btn" name="do" value="offer">Offer PR</button><button class="ide-btn main" name="do" value="publish" id="publish" hidden>Publish</button></div>
 <p id="say" role="status"></p>
+</div>
 </form>
+<section class="ide-pane ide-preview" aria-label="Live preview">
+<div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button></div></div>
 <iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms" src="/_fabric/browser/fork.html"></iframe>
+</section>
 </div>`, { script: "try.js" });
