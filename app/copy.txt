@@ -1,6 +1,18 @@
 // Puts what someone wants into the words for their agent, and copies them.
 const form = document.querySelector("form"), { want, words } = form.elements, said = document.querySelector("output"), start = words.value;
-want.addEventListener("input", () => { words.value = want.value.trim() ? start.replace("…", () => want.value.trim()) : start; said.textContent = ""; weave(want.value.trim()); });
+const links = document.querySelectorAll("[data-words]");
+// Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
+// Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
+const fill = () => {
+  const wish = want.value.trim();
+  words.value = wish ? start.replace("…", () => wish) : start;
+  const sent = wish ? words.value : start.replace("build me …", "ask me what I want to build.");
+  for (const link of links) if (link.dataset.words) link.search = new URLSearchParams({ [link.dataset.words]: sent }).toString().replaceAll("+", "%20");
+};
+want.addEventListener("input", () => { fill(); said.textContent = ""; weave(want.value.trim()); });
+fill();
+// Copies as well, in case the words get lost at a sign-in. At once, because the new tab takes the focus that navigator.clipboard needs.
+for (const link of links) link.addEventListener("click", () => { words.select(); said.textContent = document.execCommand("copy") ? "Copied. Paste it if it isn't there yet." : ""; });
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   words.select();
