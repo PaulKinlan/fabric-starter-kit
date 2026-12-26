@@ -266,7 +266,9 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.ok(forkDeployHtml.includes('id="gh-import-open"'));
   assert.ok(forkDeployHtml.includes('id="gh-repo"'));
   assert.ok(forkDeployHtml.includes('id="gh-watch"'));
+  assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
+  assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
   const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");
   assert.equal(smartRefsRes.status, 200);
   assert.match(smartRefsRes.headers.get("content-type") ?? "", /application\/x-git-upload-pack-advertisement/);

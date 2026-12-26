@@ -19,17 +19,24 @@ const parseRepo = (raw) => {
   return null;
 };
 
-importOpenBtn?.addEventListener("click", async () => {
+const SPLIT_FEATURES = "split,splitposition=right,splitsize=55,noopener,noreferrer";
+
+importOpenBtn?.addEventListener("click", () => {
   const url = gitUrlInput?.value || panel?.dataset.gitUrl || "";
   if (gitUrlInput) gitUrlInput.select();
-  const copied = await navigator.clipboard.writeText(url).then(() => true, () => document.execCommand("copy")).catch(() => false);
-  if (copyStatus) {
-    copyStatus.textContent = copied
-      ? "Copied Git URL. Paste it into GitHub Importer, pick a public repo name, then enter owner/repo below."
-      : "Copy the Git URL above, paste it into GitHub Importer, then enter owner/repo below.";
-  }
-  window.open("https://github.com/new/import", "_blank", "noopener,noreferrer");
-  repoInput?.focus({ preventScroll: true });
+  const syncCopied = document.execCommand("copy");
+  // Open synchronously inside the user gesture so Chrome Split Tabs and popup blockers allow it.
+  window.open("https://github.com/new/import", "_blank", SPLIT_FEATURES);
+  const finish = (copied) => {
+    if (copyStatus) {
+      copyStatus.textContent = copied
+        ? "Copied Git URL and opened GitHub Importer side-by-side (or in a new tab). Paste it, pick a public repo name, then enter owner/repo below."
+        : "Opened GitHub Importer side-by-side (or in a new tab). Copy the Git URL above, paste it there, then enter owner/repo below.";
+    }
+    repoInput?.focus({ preventScroll: true });
+  };
+  if (syncCopied) finish(true);
+  else navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false));
 });
 
 let pollTimer = 0;
@@ -72,11 +79,9 @@ const checkRepo = async ({ owner, repo }) => {
         deployLink.hidden = false;
       }
       if (autoCheck?.checked) {
-        const opened = window.open(deployUrl, "_blank", "noopener,noreferrer");
+        window.open(deployUrl, "_blank", SPLIT_FEATURES);
         if (statusEl) {
-          statusEl.textContent = opened
-            ? `Import complete! Opened Deploy to Cloudflare for ${owner}/${repo}.`
-            : `Import complete! Pop-up blocked — click "Deploy to Cloudflare" below for ${owner}/${repo}.`;
+          statusEl.textContent = `Import complete! Opening Deploy to Cloudflare side-by-side for ${owner}/${repo} (or click Deploy to Cloudflare below).`;
         }
       } else if (statusEl) {
         statusEl.textContent = `Import complete! Ready to deploy ${owner}/${repo} to Cloudflare.`;

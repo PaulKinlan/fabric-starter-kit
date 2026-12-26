@@ -281,7 +281,7 @@ ${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (2 steps)
 <p id="gh-copy-status" role="status"></p>
 <form id="gh-watch-form"><label for="gh-repo">2. Enter your new GitHub repo (<code>owner/repo</code> or URL)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
 <label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Deploy to Cloudflare when import completes</label>
-<p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer">Deploy to Cloudflare</a></p></form>
+<p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Deploy to Cloudflare</a></p></form>
 <p id="gh-status" role="status"></p>`)}
 <div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
 <h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
