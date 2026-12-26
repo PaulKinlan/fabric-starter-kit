@@ -36,15 +36,20 @@ export async function resolveVisitorAgent(request: Request, store: Store): Promi
 
 // A passkey belongs to one host name for good. PASSKEY_HOME is that name when a site has more than one, and ADDRESSES are the others.
 // Browsers ask the home which others may use its passkeys: https://www.w3.org/TR/webauthn-3/#sctn-related-origins
-const listed = (env: Env) => (env.ADDRESSES ?? "").split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+const cleanHost = (raw: string) => raw.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+const listed = (env: Env) => [...new Set((env.ADDRESSES ?? "").split(",").map(cleanHost).filter(Boolean))];
 export function passkeysFor(url: URL, env: Env): { rpID: string; origin: string } {
-  const home = env.PASSKEY_HOME?.trim().toLowerCase();
-  if (!home || home === url.hostname) return { rpID: url.hostname, origin: url.origin };
-  if (!listed(env).includes(url.host)) throw new Refused(403, `Passkeys for this site work at ${home}. To use them here too, its owner adds ${url.host} to ADDRESSES`);
+  const home = cleanHost(env.PASSKEY_HOME ?? "");
+  if (!home || home === url.hostname.toLowerCase()) return { rpID: url.hostname, origin: url.origin };
+  const allowed = listed(env);
+  if (!allowed.includes(url.host.toLowerCase()) && !allowed.includes(url.hostname.toLowerCase())) {
+    throw new Refused(403, `Passkeys for this site work at ${home}. To use them here too, its owner adds ${url.host} to ADDRESSES`);
+  }
   return { rpID: home, origin: url.origin };
 }
 export const relatedOrigins = (env: Env): { origins: string[] } | null => {
-  const hosts = env.PASSKEY_HOME ? listed(env) : [];
+  const home = cleanHost(env.PASSKEY_HOME ?? "");
+  const hosts = home ? listed(env).filter((host) => host !== home) : [];
   return hosts.length ? { origins: hosts.map((host) => `https://${host}`) } : null;
 };
 

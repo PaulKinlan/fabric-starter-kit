@@ -27,7 +27,7 @@ export default {
       // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
       if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
       if (url.pathname === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
-      if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: open }); }
+      if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: { ...open, "cache-control": "public, max-age=300" } }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
       if ((url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg") && live.status === 404) return Response.redirect(`${url.origin}/_fabric/browser/favicon.svg`, 302);

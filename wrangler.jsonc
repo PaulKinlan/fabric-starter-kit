@@ -4,6 +4,8 @@
   "main": "kernel/worker.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // Preserve dashboard-configured vars (e.g. PASSKEY_HOME, ADDRESSES for custom domains) across Git auto-deploys.
+  "keep_vars": true,
   // Branch previews would run a branch's kernel, with its bindings, for anyone with the address. Forks run inside the app instead.
   "preview_urls": false,
   // Copies the repository's own files into the Worker, so that it can publish them.
