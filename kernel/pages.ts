@@ -210,14 +210,14 @@ ${claimSignedOut}
 ${section("privacy", "Privacy", privacy)}`, { script: "account.js" });
 };
 
-export const signInPage = (access: boolean, { hasOwner, canSetUp }: { hasOwner: boolean; canSetUp: boolean }) => page("Owner", access
+export const signInPage = (access: boolean, { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean }) => page("Owner", access
   ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
   : `<h1>Owner</h1>
 ${hasOwner ? `<p><button id="sign-in" class="main">Sign in with a passkey</button></p>` : ""}
 ${canSetUp ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
 <label>Setup code<input name="code" type="password" required autocomplete="off"></label>
 ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" required maxlength="40" autocomplete="nickname"></label>`}
-<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
+<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : tooShort ? "<p>Your <code>SETUP_CODE</code> secret is shorter than 12 characters. Update it to at least 12 random characters in Cloudflare Workers Settings → Variables and Secrets, then refresh.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
 <p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js" });
 
 export const pairPage = (origin: string) => page("Pair an agent", `<h1>Pair an agent</h1>
@@ -276,13 +276,16 @@ export const forkPage = (origin: string, fromFork: Pull | null) => {
     : `<h1>Fork or deploy this app</h1>
 <p>Every copy comes with the full Fabric kernel, so your deployed app stays editable, forkable, and agent-ready with its own <code>/_fabric</code>, inbox, PRs, accounts, and Git history.</p>`;
   return page("Fork this app", `${headerBlock}
-${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (2 steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account.</p>
+${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account.</p>
 <div class="copy"><label for="gh-git-url">1. Import this Git URL into a new public GitHub repo</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
 <p id="gh-copy-status" role="status"></p>
 <form id="gh-watch-form"><label for="gh-repo">2. Enter your new GitHub repo (<code>owner/repo</code> or URL)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
 <label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Deploy to Cloudflare when import completes</label>
 <p class="actions"><button type="submit" id="gh-watch" class="main">Watch for import</button> <a id="gh-cf-deploy" class="button main" hidden target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Deploy to Cloudflare</a></p></form>
-<p id="gh-status" role="status"></p>`)}
+<p id="gh-status" role="status"></p>
+<div class="copy"><label for="gh-setup-code">3. One-time owner setup code (for Cloudflare's <code>SETUP_CODE</code> secret)</label><input id="gh-setup-code" readonly spellcheck="false"><button type="button" id="gh-setup-copy" class="main">Copy setup code</button></div>
+<p class="actions"><button type="button" id="gh-setup-regen" class="quiet">New code</button> <span id="gh-setup-status" role="status"></span></p>
+<p>Paste this into <code>SETUP_CODE</code> on Cloudflare — every other setting already uses safe defaults (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`)}
 <div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
 <h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
 cd my-app

@@ -223,6 +223,7 @@ export class Kernel extends DurableObject<Env> {
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
     const id = (base ?? 0) + 1;
     this.rows("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)", id, JSON.stringify(sorted), note, by, at, commit.id);
+    this.rows("UPDATE pulls SET commit_id = NULL WHERE commit_id IS NOT NULL");
     return id;
   }
 
@@ -292,7 +293,7 @@ export class Kernel extends DurableObject<Env> {
     try { row = this.pullRow(id); } catch { return null; }
     const commitId = await this.ensurePullCommit(row);
     if (!commitId) return null;
-    const versions = this.rows<{ id: number; commit_id: string }>("SELECT id, commit_id FROM versions WHERE id <= ? ORDER BY id DESC LIMIT 200", row.base);
+    const versions = this.versions();
     const refs = [{ id: commitId, name: "refs/heads/main" }, ...versions.map(({ id, commit_id }) => ({ id: commit_id, name: `refs/tags/v${id}` }))]
       .sort((a, b) => (a.name < b.name ? -1 : 1));
     return { headId: commitId, refs };
@@ -333,10 +334,22 @@ export class Kernel extends DurableObject<Env> {
   private async ensurePullCommit(row: PullRow): Promise<string | null> {
     if (!row.files) return null;
     if (row.commit_id) return row.commit_id;
-    const files = JSON.parse(row.files) as Files;
-    const sorted = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1));
+    const live = this.liveOrNone();
+    const liveFiles = live ? this.filesOf(live.id) : {};
+    const baseFiles = this.filesOf(row.base);
+    const pullFiles = JSON.parse(row.files) as Files;
+    // Inherit the latest live kernel/config, overlay all app/ files from the fork verbatim,
+    // and carry forward any explicit non-app/ edits or deletions made against the fork's base.
+    const merged: Files = Object.fromEntries(Object.entries(liveFiles).filter(([path]) => !inApp(path)));
+    for (const [path, hash] of Object.entries(pullFiles)) if (inApp(path)) merged[path] = hash;
+    for (const path of differing(baseFiles, pullFiles)) {
+      if (inApp(path)) continue;
+      if (Object.hasOwn(pullFiles, path)) merged[path] = pullFiles[path];
+      else delete merged[path];
+    }
+    const sorted = Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1));
     const blobs = Object.fromEntries(sorted.map(([path, hash]) => [path, this.rows<{ git: string }>("SELECT git FROM files WHERE hash = ?", hash)[0].git]));
-    const parent = this.rows<{ commit_id: string }>("SELECT commit_id FROM versions WHERE id = ?", row.base)[0]?.commit_id ?? null;
+    const parent = live?.commit_id ?? null;
     const trees = await gitTrees(blobs);
     const commit = await gitCommit({ tree: trees[trees.length - 1].id, parent, by: row.by, note: row.note || "Fork", at: row.at });
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
@@ -348,7 +361,7 @@ export class Kernel extends DurableObject<Env> {
     try { row = this.pullRow(id); } catch { return null; }
     const commitId = await this.ensurePullCommit(row);
     if (!commitId) return null;
-    const versions = this.rows<{ id: number; commit_id: string }>("SELECT id, commit_id FROM versions WHERE id <= ? ORDER BY id DESC LIMIT 200", row.base);
+    const versions = this.versions();
     return [`${commitId}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
   }
 

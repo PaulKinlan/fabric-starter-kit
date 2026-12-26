@@ -91,7 +91,7 @@ Anyone can make an account at `/_fabric/account`, with a name and a passkey. The
 - **Say what is kept.** The account page has the words. Change them when the app keeps more, and say plainly that the owner can read it.
 - **A lost passkey is a lost account** until email is added, so the page asks for a second one.
 
-**One passkey at two addresses.** A passkey belongs to the host name it was made on, for good. Before a site gets another address, put the first host name in `PASSKEY_HOME` and the new one in `ADDRESSES`, both in `wrangler.jsonc`. The first address then lists the others at `/.well-known/webauthn`, and browsers let them use its passkeys. Never change `PASSKEY_HOME` after that, and keep the first address answering. Chrome and Safari can do this. In January 2026 Firefox couldn't, so people who use it sign in at the first address. A copy of a site starts with both empty.
+**One passkey at two addresses.** A passkey belongs to the host name it was made on, for good. Both `PASSKEY_HOME` and `ADDRESSES` are omitted from `wrangler.jsonc` by default because a new site does not need them. Before a site gets another address, add `"vars"` with the first host name in `PASSKEY_HOME` and the new one in `ADDRESSES`, both in `wrangler.jsonc`. The first address then lists the others at `/.well-known/webauthn`, and browsers let them use its passkeys. Never change `PASSKEY_HOME` after that, and keep the first address answering. Chrome and Safari can do this. In January 2026 Firefox couldn't, so people who use it sign in at the first address. A copy of a site starts with neither set.
 
 If you know the final address, start there and skip all this.
 
@@ -159,7 +159,7 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 
 ## Starting a new site
 
-1. Copy the repository: `git clone https://<site> my-site`, or from GitHub. If someone gave you only an address and said to fork it, this is what they meant. Change `name` in `wrangler.jsonc` and in `package.json`, and empty `PASSKEY_HOME` and `ADDRESSES`.
+1. Copy the repository: `git clone https://<site> my-site`, or from GitHub. If someone gave you only an address and said to fork it, this is what they meant. Change `name` in `wrangler.jsonc` and in `package.json`, and remove `PASSKEY_HOME` / `ADDRESSES` if an upstream fork added them.
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
 3. Replace `app/` with what the person wants, under the rules above. Keep a visible link to `/_fabric/try` or `/_fabric/fork`, and one to the protocol.
 4. Ask the person what a stranger may read. The source and `share()` are both public.

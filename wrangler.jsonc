@@ -8,20 +8,15 @@
   "preview_urls": false,
   // Copies the repository's own files into the Worker, so that it can publish them.
   "build": { "command": "node scripts/bundle-source.mjs", "watch_dir": ["app", "kernel/browser"] },
-  "vars": {
-    // "off" lets the live app use cookies, localStorage and service workers. Its code could then act as the owner. See AGENTS.md.
-    "APP_SANDBOX": "on",
-    // "yes" lets the owner's agents merge, publish, undo and start a stranger's fork. They read strangers' words, so think first.
-    "AGENTS_MAY_PUBLISH": "no",
-    // "yes" requires a passkey account or paired agent token to submit server forks/PRs. Reading and /_fabric/try#fork=... stay open.
-    "REQUIRE_ACCOUNT_TO_PUBLISH": "yes",
-    // "off" stops all reports of errors, crashes and speed. /_fabric/reports tells visitors what they are.
-    "REPORTS": "on",
-    // A passkey belongs to one host name for good. Before you give a site another address, put the first one in PASSKEY_HOME, such as
-    // "my-site.me.workers.dev", and the new ones in ADDRESSES, with commas. Keep the first address working, or its passkeys stop.
-    "PASSKEY_HOME": "",
-    "ADDRESSES": ""
-  },
+  // Optional runtime overrides — omitted here so Deploy to Cloudflare only asks for SETUP_CODE.
+  // Safe built-in defaults apply automatically:
+  //   APP_SANDBOX: "on" ("off" lets merged app code act as the owner; see AGENTS.md)
+  //   AGENTS_MAY_PUBLISH: "no" ("yes" lets the owner's agents merge, publish, undo, and run strangers' forks)
+  //   REQUIRE_ACCOUNT_TO_PUBLISH: "yes" ("no" allows anonymous server forks/PRs)
+  //   REPORTS: "on" ("off" stops error, crash, and speed reports)
+  //   PASSKEY_HOME / ADDRESSES: unset (only add later when attaching a custom domain so existing passkeys stay usable;
+  //     put the original hostname in PASSKEY_HOME and comma-separated extra hostnames in ADDRESSES)
+  // "vars": {},
   // Runs the app's code, live and in forks. Needs the Workers Paid plan when deployed. `wrangler dev` is free.
   "worker_loaders": [{ "binding": "LOADER" }],
   "durable_objects": { "bindings": [{ "name": "KERNEL", "class_name": "Kernel" }] },

@@ -12,6 +12,7 @@ export { Kernel } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
 const open = { "access-control-allow-origin": "*", "x-content-type-options": "nosniff" }; // For what any visitor can read.
+const requireAccountToPublish = (env: Env) => env.REQUIRE_ACCOUNT_TO_PUBLISH !== "no";
 const missing = () => Response.json({ error: "Not found" }, { status: 404, headers: open });
 const answer = ({ status, body }: Outcome) => new Response(`${body}\n`, { status, headers: { ...open, "content-type": "application/json" } });
 const plain = (text: string, status = 200, headers: HeadersInit = {}) => new Response(text, { status, headers: { ...open, "content-type": "text/plain; charset=utf-8", ...headers } });
@@ -119,7 +120,7 @@ async function runFork(request: Request, env: Env, url: URL, store: Store, id: s
 // --- /_fabric ---
 
 async function help(url: URL, env: Env, store: Store): Promise<string> {
-  const { id } = await store.live(), at = `${url.origin}/_fabric`, gate = env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes";
+  const { id } = await store.live(), at = `${url.origin}/_fabric`, gate = requireAccountToPublish(env);
   return `This is ${url.origin}/, an app that holds its own source. You can read all of it, run a fork of it and offer changes.${gate ? " Reading and browser-only forks need no account; publishing a fork or pull request requires a paired passkey account." : " You need no account."}
 
 Protocol: ${PROTOCOL}
@@ -241,7 +242,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
         git: "/_fabric/git", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
         account: "/_fabric/account", mcp: "/_fabric/mcp", agents: "/_fabric/agents/register", agentClaim: "/_fabric/agents/claim",
         agentPair: "/_fabric/agents/pair", skill: "/_fabric/source/live/skills/fabric/SKILL.md", agentsMd: "/_fabric/source/live/AGENTS.md",
-        requireAccountToPublish: env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes",
+        requireAccountToPublish: requireAccountToPublish(env),
       }, // Not in the protocol, so under a name of our own.
     }, { headers: vary }) : plain(text, 200, vary);
   }
@@ -282,7 +283,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
           ? { accountId: browserUser.user.id, accountName: browserUser.user.name, agentName: null }
           : null;
       const ownerWho = !actor ? await whoIs(request, env, store) : null;
-      if (env.REQUIRE_ACCOUNT_TO_PUBLISH === "yes" && !rest && !actor && !ownerWho) {
+      if (requireAccountToPublish(env) && !rest && !actor && !ownerWho) {
         return Response.json({
           error: "An account is required to publish a fork or pull request on this site. Browser-only tries at /_fabric/try need no account.",
           accountUrl: `${url.origin}/_fabric/account`,

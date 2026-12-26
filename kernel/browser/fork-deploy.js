@@ -125,3 +125,42 @@ document.addEventListener("visibilitychange", () => {
     if (parsed) checkRepo(parsed);
   }
 });
+
+// Client-side one-time SETUP_CODE generator so deployers never have to invent a passphrase.
+const setupCodeInput = document.querySelector("#gh-setup-code");
+const setupCopyBtn = document.querySelector("#gh-setup-copy");
+const setupRegenBtn = document.querySelector("#gh-setup-regen");
+const setupStatus = document.querySelector("#gh-setup-status");
+
+const generateSetupCode = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `fsk-setup-${hex.match(/.{4}/g).join("-")}`;
+};
+
+if (setupCodeInput) setupCodeInput.value = generateSetupCode();
+
+setupRegenBtn?.addEventListener("click", () => {
+  if (setupCodeInput) setupCodeInput.value = generateSetupCode();
+  if (setupStatus) setupStatus.textContent = "Generated a new setup code.";
+});
+
+setupCopyBtn?.addEventListener("click", async () => {
+  const value = setupCodeInput?.value || "";
+  if (!value) return;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(value);
+    copied = true;
+  } catch {
+    if (setupCodeInput) {
+      setupCodeInput.select();
+      copied = document.execCommand("copy");
+    }
+  }
+  if (setupStatus) {
+    setupStatus.textContent = copied
+      ? "Copied! Paste it into SETUP_CODE on Cloudflare, then once at /_fabric/admin."
+      : "Select the code above and copy it manually.";
+  }
+});

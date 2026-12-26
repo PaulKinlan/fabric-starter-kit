@@ -266,9 +266,13 @@ test("an agent without an account makes an app from the blank page", async () =>
   assert.ok(forkDeployHtml.includes('id="gh-import-open"'));
   assert.ok(forkDeployHtml.includes('id="gh-repo"'));
   assert.ok(forkDeployHtml.includes('id="gh-watch"'));
+  assert.ok(forkDeployHtml.includes('id="gh-setup-code"'));
+  assert.ok(forkDeployHtml.includes('id="gh-setup-copy"'));
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
   assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
+  const repoWrangler = readFileSync("wrangler.jsonc", "utf8");
+  assert.doesNotMatch(repoWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "wrangler.jsonc omits PASSKEY_HOME and ADDRESSES from active vars");
   const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");
   assert.equal(smartRefsRes.status, 200);
   assert.match(smartRefsRes.headers.get("content-type") ?? "", /application\/x-git-upload-pack-advertisement/);
@@ -279,6 +283,8 @@ test("an agent without an account makes an app from the blank page", async () =>
   const smartForkCloneDir = join(folder, "fork-clone-smart");
   execFileSync("git", ["clone", "-q", `${site}/_fabric/git/forks/${made.id}.git`, smartForkCloneDir]);
   execFileSync("git", ["-C", smartForkCloneDir, "fsck", "--strict"], { stdio: "pipe" });
+  const clonedWrangler = readFileSync(join(smartForkCloneDir, "wrangler.jsonc"), "utf8");
+  assert.doesNotMatch(clonedWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "cloned fork wrangler.jsonc omits PASSKEY_HOME and ADDRESSES");
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
   assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));
@@ -731,11 +737,11 @@ test("a key that was taken back and a session that ended don't work", async () =
   assert.equal((await get("/_fabric/admin", { cookie })).status, 401);
 });
 
-test("REQUIRE_ACCOUNT_TO_PUBLISH=yes gates anonymous forks/PRs while keeping reads and inbox open", async () => {
+test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs while keeping reads and inbox open", async () => {
   const gatedPort = 25_000 + Math.floor(Math.random() * 15_000);
   const gatedSite = `http://localhost:${gatedPort}`;
   const gatedDir = mkdtempSync(join(tmpdir(), "fabric-gated-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:yes", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
   try {
     let up = false;
     for (let i = 0; i < 60; i++) {
