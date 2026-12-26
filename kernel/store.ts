@@ -31,7 +31,7 @@ export interface Pull {
 }
 type PullRow = Omit<Pull, "id" | "words" | "running" | "deployOnly" | "accountId" | "agentName" | "verified"> & {
   id: number; public_id: string; files: string | null; allowed: string | null; seeded: number; token: string;
-  account_id: string | null; agent_name: string | null; verified: number;
+  account_id: string | null; agent_name: string | null; verified: number; commit_id: string | null;
 };
 export interface Message { by: string; body: string; at: number; account_id?: string | null; agent_name?: string | null; verified?: number }
 export interface VisitorAgentClaim { id: string; name: string; scopes: string[]; account: string | null; status: string; at: number; until: number }
@@ -45,7 +45,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY, files TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, commit_id TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS pulls (id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT, base INTEGER NOT NULL, files TEXT, revision TEXT, note TEXT NOT NULL, by TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open', answer TEXT, version INTEGER, allowed TEXT, seeded INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'pull', account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
+    kind TEXT NOT NULL DEFAULT 'pull', account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0, commit_id TEXT);
   CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation TEXT NOT NULL, by TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
     account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
@@ -142,6 +142,7 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("pulls", "account_id", "TEXT");
       ensureCol("pulls", "agent_name", "TEXT");
       ensureCol("pulls", "verified", "INTEGER NOT NULL DEFAULT 0");
+      ensureCol("pulls", "commit_id", "TEXT");
       ensureCol("messages", "account_id", "TEXT");
       ensureCol("messages", "agent_name", "TEXT");
       ensureCol("messages", "verified", "INTEGER NOT NULL DEFAULT 0");
@@ -265,6 +266,27 @@ export class Kernel extends DurableObject<Env> {
     // This has the text of open pull requests too. Those are public already.
     return this.rows<{ bytes: ArrayBuffer }>("SELECT bytes FROM objects WHERE id = ?", id)[0]?.bytes ?? null;
   }
+  private async ensurePullCommit(row: PullRow): Promise<string | null> {
+    if (!row.files) return null;
+    if (row.commit_id) return row.commit_id;
+    const files = JSON.parse(row.files) as Files;
+    const sorted = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1));
+    const blobs = Object.fromEntries(sorted.map(([path, hash]) => [path, this.rows<{ git: string }>("SELECT git FROM files WHERE hash = ?", hash)[0].git]));
+    const parent = this.rows<{ commit_id: string }>("SELECT commit_id FROM versions WHERE id = ?", row.base)[0]?.commit_id ?? null;
+    const trees = await gitTrees(blobs);
+    const commit = await gitCommit({ tree: trees[trees.length - 1].id, parent, by: row.by, note: row.note || "Fork", at: row.at });
+    for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
+    this.rows("UPDATE pulls SET commit_id = ? WHERE id = ?", commit.id, row.id);
+    return commit.id;
+  }
+  async gitForkRefs(id: string): Promise<string | null> {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    const commitId = await this.ensurePullCommit(row);
+    if (!commitId) return null;
+    const versions = this.rows<{ id: number; commit_id: string }>("SELECT id, commit_id FROM versions WHERE id <= ? ORDER BY id DESC LIMIT 200", row.base);
+    return [`${commitId}\trefs/heads/main`, ...versions.map(({ id, commit_id }) => `${commit_id}\trefs/tags/v${id}`)].sort((a, b) => (a.slice(41) < b.slice(41) ? -1 : 1)).join("\n") + "\n";
+  }
 
   // --- Pull requests, which are also the forks that this server can run ---
 
@@ -274,7 +296,7 @@ export class Kernel extends DurableObject<Env> {
     if (!row) throw new Refused(404, `There is no pull request ${id}`);
     return row;
   }
-  private shown({ id: _rowId, public_id, files, allowed, seeded, token, account_id, agent_name, verified, ...row }: PullRow): Pull {
+  private shown({ id: _rowId, public_id, files, allowed, seeded, token, account_id, agent_name, verified, commit_id: _commitId, ...row }: PullRow): Pull {
     const theirs = files && (JSON.parse(files) as Files);
     return {
       ...row,
@@ -324,7 +346,7 @@ export class Kernel extends DurableObject<Env> {
       const allowed = isOwner ? revision : null;
       if (mine) {
         this.rows(
-          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END WHERE id = ?",
+          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END, commit_id = NULL WHERE id = ?",
           base, files && JSON.stringify(files), revision, note || mine.note, allowed, authorLabel, actor?.accountId ?? null, actor?.agentName ?? null, isVerified, mine.id,
         );
         return { id: mine.public_id, token };

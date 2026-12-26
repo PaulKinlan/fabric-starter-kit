@@ -69,11 +69,12 @@ const code = (diff: Record<string, string>) => {
 };
 const rest = (note: string) => (note.trim().includes("\n") || note.trim().length > 120 ? `<div class="words">${escape(note.trim())}</div>` : "");
 
-export const changePage = (pull: Pull & { diff: Record<string, string> }) => page(`Change ${shortId(pull.id)}`, `<h1>#${escape(shortId(pull.id))} ${title(pull.note)}</h1>
+export const changePage = (pull: Pull & { diff: Record<string, string> }, origin = "") => page(`Change ${shortId(pull.id)}`, `<h1>#${escape(shortId(pull.id))} ${title(pull.note)}</h1>
 <p>${state(pull)}. From ${escape(pull.by)}${pull.verified ? " (verified)" : " (unverified)"}, ${when(pull.at)}, for version ${pull.base}.</p>
 ${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
 ${rest(pull.note)}
 ${pull.words ? "" : `<p class="actions"><a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Open this fork in your browser</a>${pull.running ? ` <a class="button" href="/_fabric/forks/${escape(pull.id)}/">Open the fork running here</a>` : ""}</p>
+<p>Clone this fork with Git:</p><pre>git clone ${escape(origin)}/_fabric/git/forks/${escape(pull.id)}</pre>
 ${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
 ${diffs(pull.diff)}`);
 
@@ -209,7 +210,8 @@ ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" req
 
 export const tryPage = () => page("Try a change", `<h1 id="name">Try a change</h1>
 <p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p>
-<p class="actions" id="visiting" hidden><button id="edit-it">Change it</button> <button id="share-it">Copy the link</button> <span role="status"></span></p>
+<p class="actions" id="visiting" hidden><button id="edit-it">Change it</button> <button id="share-it">Copy the link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></p>
+<div class="copy" id="git-bar"><label for="git-url" id="git-label">Clone with Git</label><input id="git-url" readonly spellcheck="false"><button id="git-copy" type="button">Copy git clone</button></div>
 <div id="tell" hidden><p>Something went wrong in this app. Whoever made it, and this site's owner, would get these words:</p><pre></pre><p class="actions"><button>Tell them</button> <span role="status"></span></p></div>
 <div class="bench">
 <form id="edit">

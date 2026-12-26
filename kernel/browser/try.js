@@ -26,6 +26,20 @@ const visiting = (name) => {
   document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
 };
 
+const gitUrlInput = document.querySelector("#git-url"), gitLabel = document.querySelector("#git-label"), gitCopy = document.querySelector("#git-copy"), viewCode = document.querySelector("#view-code");
+const setGit = (gitUrl, label) => {
+  if (gitUrlInput) gitUrlInput.value = `git clone ${gitUrl}`;
+  if (gitLabel) gitLabel.textContent = label;
+};
+setGit(location.origin, "Clone this app with Git");
+gitCopy?.addEventListener("click", async () => {
+  if (!gitUrlInput) return;
+  gitUrlInput.select();
+  const ok = await navigator.clipboard.writeText(gitUrlInput.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  gitCopy.textContent = ok ? "Copied" : "Select & copy";
+  setTimeout(() => { gitCopy.textContent = "Copy git clone"; }, 2000);
+});
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const live = await fetch("/_fabric/try/start").then(json);
 let files = { ...live.files }, visited = ""; // The published fork that runs here, as long as nobody edits it.
@@ -38,9 +52,15 @@ try {
     if (!change.app) throw new Error("That one is only words, so there is nothing to run");
     files = change.app;
     visited = change.id;
+    setGit(change.gitUrl || `${location.origin}/_fabric/git/forks/${change.id}`, "Clone this fork with Git");
+    if (viewCode) {
+      viewCode.href = `/_fabric/changes/${encodeURIComponent(change.id)}`;
+      viewCode.hidden = false;
+    }
     visiting(change.note.trim().split("\n")[0].slice(0, 120));
   } else if (hash.has("fork")) {
     for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
+    setGit(location.origin, "Clone the base app with Git (save as a fork to get a fork Git URL)");
     visiting("A fork");
   }
 } catch (error) { say(error.message); }
@@ -53,7 +73,12 @@ path.append(...Object.keys(files).sort().map((name) => new Option(name)));
 path.value = "app/index.js";
 show();
 path.addEventListener("change", show);
-text.addEventListener("input", () => { files[path.value] = text.value; visited = ""; tell.hidden = true; });
+text.addEventListener("input", () => {
+  files[path.value] = text.value;
+  if (visited) setGit(location.origin, "Clone the base app with Git (offer your changes to get a fork Git URL)");
+  visited = "";
+  tell.hidden = true;
+});
 if (location.search === "?owner") document.querySelector("#publish").hidden = false;
 
 form.addEventListener("submit", async (event) => {

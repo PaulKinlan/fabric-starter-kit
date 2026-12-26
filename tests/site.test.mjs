@@ -224,6 +224,15 @@ test("an agent without an account makes an app from the blank page", async () =>
   const sent = await post("/_fabric/forks", { note: "A blank page", changes: blank }), made = await sent.json();
   assert.equal(sent.status, 201);
   assert.equal(made.url, `${site}/_fabric/try#change=${made.id}`);
+  assert.equal(made.gitUrl, `${site}/_fabric/git/forks/${made.id}`);
+  const forkCloneDir = join(folder, "fork-clone");
+  execFileSync("git", ["clone", "-q", made.gitUrl, forkCloneDir]);
+  execFileSync("git", ["-C", forkCloneDir, "fsck", "--strict"], { stdio: "pipe" });
+  assert.equal(readFileSync(join(forkCloneDir, "app/page.html"), "utf8"), readFileSync("app/page.html", "utf8"));
+  const tryHtml = await (await get("/_fabric/try")).text();
+  assert.ok(tryHtml.includes('id="git-bar"') && tryHtml.includes('id="git-url"'), "/_fabric/try shows git clone bar");
+  const changeHtml = await (await get(`/_fabric/changes/${made.id}`)).text();
+  assert.ok(changeHtml.includes(`git clone ${site}/_fabric/git/forks/${made.id}`), "change page shows fork git clone command");
   assert.equal((await post("/_fabric/forks", { note: "Only words" })).status, 400);
   assert.ok(!(await (await get("/_fabric/pull-requests")).json()).some(({ id }) => id === made.id), "the owner isn't asked to merge it");
   assert.ok((await (await get("/_fabric/forks")).json()).some(({ id }) => id === made.id));

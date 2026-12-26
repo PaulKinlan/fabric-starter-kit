@@ -147,7 +147,7 @@ Files in app/ go live when the owner merges. Everything else, such as kernel/, c
 
 Fork it, without hosting anything: change it at ${at}/try, and it runs in your browser. ${at}/forks lists what others made. If the owner agrees, your pull request also runs here, at ${at}/forks/<guid>/, with data of its own.
 
-Fork it to a server of your own: git clone ${url.origin} my-fork, then follow AGENTS.md in it. It says how to turn the copy into a site of its own.
+Fork it to a server of your own: git clone ${url.origin} my-fork (or clone any published fork with git clone ${url.origin}/_fabric/git/forks/<guid>), then follow AGENTS.md in it. It says how to turn the copy into a site of its own.
 
 Ask, or report a problem: POST plain text to ${at}/inbox. \`Location\` in the answer is your conversation: GET it to read the reply, POST to it to go on. Send security problems there, and not as a pull request.
 
@@ -202,11 +202,11 @@ npx wrangler deploy --name my-app
 npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
 <h2>One-click template deploy (GitHub starter)</h2><p><a class="button" href="https://deploy.workers.cloudflare.com/?url=https://github.com/PaulKinlan/fabric-starter-kit" rel="noopener noreferrer" target="_blank">Deploy to Cloudflare</a> — creates a fresh copy from the template repository without live edits.</p>`);
 
-  if (area === "git" && get) return git(path.slice("/git".length), store);
+  if (area === "git" && get) return git(path.slice("/git".length), url, store);
 
   if (area === "forks" && !first && get) {
     const forks = await store.pulls("fork");
-    return wants(request, "text/html") ? forksPage(forks) : Response.json(forks.map((fork) => ({ ...fork, url: `${url.origin}/_fabric/try#change=${fork.id}` })), { headers: { ...open, vary: "accept" } });
+    return wants(request, "text/html") ? forksPage(forks) : Response.json(forks.map((fork) => ({ ...fork, url: `${url.origin}/_fabric/try#change=${fork.id}`, gitUrl: `${url.origin}/_fabric/git/forks/${fork.id}` })), { headers: { ...open, vary: "accept" } });
   }
 
   // The same thing twice. A pull request is a fork that its author wants in the live app.
@@ -237,9 +237,9 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
       const text = await readBody(request, 1_000_000), offer = { ...asOffer(text), kind };
       const { status, body } = await store.offer(offer, ownerWho?.name ?? "someone", sender, rest || undefined, actor);
       if (status >= 400) return answer({ status, body });
-      const { id, token } = JSON.parse(body), at = `${url.origin}/_fabric`, statusUrl = `${at}/pull-requests/status/${token}`, runs = `${at}/try#change=${id}`;
-      if (kind === "fork") return Response.json({ id, status: "It runs at `url`, in the browser of whoever opens it. POST to `statusUrl` to change it.", url: runs, page: `${at}/changes/${id}`, statusUrl, verified: Boolean(actor) }, { status, headers: { ...open, "cache-control": "no-store" } });
-      return Response.json({ id, status: `Sent${offer.changes ? "" : ", in words alone"}. The owner decides, and nothing runs on this server before that.`, url: `${at}/changes/${id}`, ...(offer.changes ? { tryUrl: runs } : {}), statusUrl, verified: Boolean(actor) }, { status, headers: { ...open, "cache-control": "no-store" } });
+      const { id, token } = JSON.parse(body), at = `${url.origin}/_fabric`, statusUrl = `${at}/pull-requests/status/${token}`, runs = `${at}/try#change=${id}`, gitUrl = `${at}/git/forks/${id}`;
+      if (kind === "fork") return Response.json({ id, status: "It runs at `url`, in the browser of whoever opens it. POST to `statusUrl` to change it.", url: runs, gitUrl, page: `${at}/changes/${id}`, statusUrl, verified: Boolean(actor) }, { status, headers: { ...open, "cache-control": "no-store" } });
+      return Response.json({ id, status: `Sent${offer.changes ? "" : ", in words alone"}. The owner decides, and nothing runs on this server before that.`, url: `${at}/changes/${id}`, ...(offer.changes ? { tryUrl: runs, gitUrl } : {}), statusUrl, verified: Boolean(actor) }, { status, headers: { ...open, "cache-control": "no-store" } });
     }
     if (!get) return missing();
     if (!first) return Response.json(await store.pulls(), { headers: open });
@@ -252,13 +252,13 @@ npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs
     }
     if (!isUuid(first)) return missing();
     const pull = await store.pull(first);
-    return pull ? Response.json(pull, { headers: open }) : missing();
+    return pull ? Response.json({ ...pull, ...(pull.app ? { gitUrl: `${url.origin}/_fabric/git/forks/${pull.id}` } : {}) }, { headers: open }) : missing();
   }
   if (area === "changes" && get) {
     if (!first) return changesPage(await store.pulls(), await store.versions());
     if (!isUuid(first)) return missing();
     const pull = await store.pull(first);
-    return pull ? changePage(pull) : missing();
+    return pull ? changePage(pull, url.origin) : missing();
   }
 
   if (area === "inbox") {
@@ -333,7 +333,21 @@ function asOffer(text: string): { note: string; base?: number; changes?: unknown
 }
 
 // Git's "dumb" protocol: the client reads files in the layout of a .git folder. Enough to clone and fetch, and there is no push.
-async function git(path: string, store: Store): Promise<Response> {
+async function git(path: string, url: URL, store: Store): Promise<Response> {
+  const fork = /^\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.git)?(\/.*)?$/i.exec(path);
+  if (fork) {
+    const [, forkId, sub = ""] = fork;
+    if (sub === "") {
+      return (await store.gitForkRefs(forkId)) ? plain(`Clone this fork with:\n\ngit clone ${url.origin}/_fabric/git/forks/${forkId}\n`) : plain("Not found\n", 404);
+    }
+    if (sub === "/HEAD") return (await store.gitForkRefs(forkId)) ? plain("ref: refs/heads/main\n") : plain("Not found\n", 404);
+    if (sub === "/info/refs") {
+      const refs = await store.gitForkRefs(forkId);
+      return refs ? plain(refs, 200, { "cache-control": "no-cache" }) : plain("Not found\n", 404);
+    }
+    const obj = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(sub), bytes = obj && (await store.gitObject(obj[1] + obj[2]));
+    return bytes ? new Response(bytes, { headers: { ...open, "content-type": "application/x-git-loose-object", "cache-control": "public, max-age=31536000, immutable" } }) : plain("Not found\n", 404);
+  }
   if (path === "/HEAD") return plain("ref: refs/heads/main\n");
   if (path === "/info/refs") return plain(await store.gitRefs(), 200, { "cache-control": "no-cache" });
   const object = /^\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(path), bytes = object && (await store.gitObject(object[1] + object[2]));
