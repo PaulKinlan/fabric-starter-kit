@@ -14,6 +14,16 @@ It gives you a link where the app runs, without an account. When you want to kee
 
 **[AGENTS.md](AGENTS.md)** is what the agent reads. It explains the ideas, the rules and the mistakes to avoid.
 
+## Install as an agent skill
+
+To give your coding agent the Fabric workflow in any workspace (not just inside this repo):
+
+```sh
+npx skills add PaulKinlan/fabric-starter-kit
+```
+
+The skill lives at [`skills/fabric/SKILL.md`](skills/fabric/SKILL.md). `AGENTS.md` stays the single repo-internal reference.
+
 ## Try it
 
 On a computer with Node:
