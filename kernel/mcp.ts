@@ -17,6 +17,8 @@ const TOOLS = [
   { name: "list_pull_requests", description: `Pull requests and forks, open ones first. ${stranger}`, inputSchema: object(), annotations: { readOnlyHint: true } },
   { name: "read_pull_request", description: `One pull request, with its diff. \`revision\` names the code you read. ${stranger}`, inputSchema: object({ id }, ["id"]), annotations: { readOnlyHint: true } },
   { name: "close_pull_request", description: "Close a pull request with an answer that everyone can read. `accepted` means that the idea is in, made another way.", inputSchema: object({ id, answer: text, accepted: { type: "boolean" } }, ["id", "answer"]) },
+  { name: "read_health", description: `What went wrong in the last 30 days and how fast it was, as \`p75\` in ms: for the app, each fork ("fork-3") and the kernel's own pages. Look here after a merge, and before you say that something works. ${stranger}`, inputSchema: object({ place: { type: "string", description: "app, kernel or fork-<id>. All, without it." } }), annotations: { readOnlyHint: true } },
+  { name: "clear_problem", description: "Take a problem off the list once it is fixed. It comes back if it happens again.", inputSchema: object({ key: text }, ["key"]) },
   { name: "list_files", description: "The files of the live version, and its number.", inputSchema: object(), annotations: { readOnlyHint: true } },
   { name: "read_file", description: "One file of the live version.", inputSchema: object({ path: text }, ["path"]), annotations: { readOnlyHint: true } },
   { name: "make_fork", description: "Offer a change. It is a pull request, and it runs straight away at the address you get back, sandboxed and with data of its own.", inputSchema: object({ note: text, base: { type: "integer", description: "The version you read" }, changes }, ["note", "base", "changes"]) },
@@ -63,6 +65,8 @@ export async function mcp(request: Request, who: Who, env: Env, store: DurableOb
       return said(pull);
     }
     case "close_pull_request": return came(await store.decide(Number(given.id), given.accepted ? "accept" : "close", { answer: String(given.answer ?? "") }, who.name));
+    case "read_health": return said(await store.health(given.place === undefined ? undefined : String(given.place)));
+    case "clear_problem": return came(await store.clearProblem(String(given.key)));
     case "list_files": { const { id } = await store.live(); return said({ version: id, files: Object.keys((await store.source(id))!) }); }
     case "read_file": return said((await store.file((await store.live()).id, String(given.path))) ?? "There is no such file");
     case "make_fork": {

@@ -8,7 +8,7 @@ Sharing and forking are hard to add to an app later. So start with them, and put
 
 Tell it what you want:
 
-> Go to https://fabric-starter-kit.kinlan-test.workers.dev and follow what it says there. Build me …
+> Read https://fabric-starter-kit.kinlan-test.workers.dev/_fabric first. It says how to build and share an app with the Fabric protocol. Then build me …
 
 It gives you a link where the app runs, without an account. When you want to keep the app, it takes a copy of the whole site to your own server: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-app`. That copy can do all of this too.
 
@@ -41,6 +41,10 @@ Then:
 ## Accounts
 
 Anyone can make an account at `/_fabric/account` with a name and a passkey. There are no passwords or email addresses. People can download their data, bring it to another copy and delete it. If your site will move to another address, read "One passkey at two addresses" in AGENTS.md first.
+
+## When something breaks
+
+Every app has this from the start, and every fork that runs on the site. The owner page shows errors, crashes, blocked requests and speed, for each version. Agents read the same with the tool `read_health`, and whoever made a fork gets theirs at the fork's private address. No names or network addresses are kept, and `/_fabric/reports` tells visitors what is and lets them say no. `REPORTS` in `wrangler.jsonc` turns it off.
 
 ## Where the code lives
 

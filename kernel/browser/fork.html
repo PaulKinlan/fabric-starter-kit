@@ -48,6 +48,9 @@ const asData = async (response) => {
 
 // What a page needs to send its links, forms and fetch() calls here, since there is no server behind it.
 const inPage = `(() => {
+  const problem = (error) => parent.postMessage({ problem: String(error?.message ?? error) }, "*");
+  addEventListener("error", ({ target, message }) => problem(target instanceof Element ? target.localName + " didn't load: " + (target.src ?? target.href ?? "").slice(0, 200) : message), true);
+  addEventListener("unhandledrejection", ({ reason }) => problem(reason));
   const ask = (message) => new Promise((resolve) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = ({ data }) => resolve(data); parent.postMessage(message, "*", [port2]); });
   const here = (address) => address !== null && !/^([a-z][a-z0-9+.-]*:|\\/|#)/i.test(address);
   addEventListener("click", (event) => { const link = event.target.closest?.("a[href]"); if (!link || event.defaultPrevented) return; const to = link.getAttribute("href"); if (to.startsWith("#")) return; event.preventDefault(); if (here(to)) ask({ go: to, method: "GET" }); });
@@ -69,7 +72,11 @@ const visit = async (path, options) => {
   frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
 };
 
-const problem = (error) => parent.postMessage({ problem: String(error?.message ?? error) }, "*");
+const problem = (error) => parent.postMessage({ problem: String(error?.message ?? error).slice(0, 500) }, "*");
+addEventListener("error", ({ message }) => problem(message));
+addEventListener("unhandledrejection", ({ reason }) => problem(reason));
+const log = console.error;
+console.error = (...values) => { log(...values); problem(values.map((value) => value?.message ?? String(value)).join(" ")); };
 addEventListener("message", async ({ source, data, ports: [port] }) => {
   try {
     if (source === parent && data.files) {
@@ -78,7 +85,8 @@ addEventListener("message", async ({ source, data, ports: [port] }) => {
       ({ default: app } = await load(data.files));
       await app.seed?.(data.data, { store });
       await visit("");
-    } else if (source === frame.contentWindow && app) {
+    } else if (source === frame.contentWindow && typeof data?.problem === "string") problem(data.problem);
+    else if (source === frame.contentWindow && app) {
       const options = { method: data.method, ...(data.body !== undefined && data.method !== "GET" && { body: data.body, headers: { "content-type": data.type } }) };
       if (typeof data.go === "string") return void await visit(data.go, options);
       const response = await ask(data.fetch, options);

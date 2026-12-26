@@ -13,6 +13,8 @@
     "APP_SANDBOX": "on",
     // "yes" lets the owner's agents merge, publish, undo and start a stranger's fork. They read strangers' words, so think first.
     "AGENTS_MAY_PUBLISH": "no",
+    // "off" stops all reports of errors, crashes and speed. /_fabric/reports tells visitors what they are.
+    "REPORTS": "on",
     // A passkey belongs to one host name for good. Before you give a site another address, put the first one in PASSKEY_HOME, such as
     // "my-site.me.workers.dev", and the new ones in ADDRESSES, with commas. Keep the first address working, or its passkeys stop.
     "PASSKEY_HOME": "",

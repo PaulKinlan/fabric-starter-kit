@@ -2,6 +2,7 @@
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
 import { applyChanges, diffText, gitCommit, gitObject, gitTrees, inApp, APP, mergeText, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 
 export interface Env {
@@ -14,6 +15,7 @@ export interface Env {
   ACCESS_AUD?: string;
   PASSKEY_HOME?: string;
   ADDRESSES?: string;
+  REPORTS?: string;
 }
 
 export interface User { id: string; name: string }
@@ -41,13 +43,21 @@ const schema = `
   CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);`;
+  CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);
+  CREATE TABLE IF NOT EXISTS problems (key TEXT PRIMARY KEY, place TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL, page TEXT NOT NULL, browser TEXT NOT NULL,
+    first_version INTEGER NOT NULL, last_version INTEGER NOT NULL, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS problems_by_time ON problems (place, last);
+  CREATE TABLE IF NOT EXISTS speed (place TEXT NOT NULL, version INTEGER NOT NULL, metric TEXT NOT NULL, day INTEGER NOT NULL, step INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (place, version, metric, day, step));`;
 
 // What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
-const HARNESS = 2;
+const HARNESS = 3;
 const START = `import { DurableObject } from "cloudflare:workers";
 import app from "./index.js";
 const PEOPLE = "~people/";
+// What the app logs as an error or a warning goes with its next answer, in a header that the kernel takes off.
+const said = [], words = (value) => value instanceof Error ? String(value) : typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+const keep = (type, values) => { try { if (said.length < 10) said.push({ type, message: values.map(words).join(" ").slice(0, 500), stack: String(values.find((value) => value instanceof Error)?.stack ?? "").slice(0, 2000) }); } catch {} };
+for (const [name, type] of [["error", "server-log"], ["warn", "server-warning"]]) { const log = console[name]; console[name] = (...values) => { log.apply(console, values); keep(type, values); }; }
 export class App extends DurableObject {
   // What people keep for themselves is under a name that the shared store refuses, so share() can't publish it by accident.
   open(key) { if (String(key).startsWith(PEOPLE)) throw new Error("That is someone's own data. Use mine"); return String(key); }
@@ -71,10 +81,21 @@ export class App extends DurableObject {
     };
   }
   given(user) { return { store: this.store, user, mine: user && this.mine(user) }; }
-  fetch(request) {
+  async fetch(request) {
     const headers = new Headers(request.headers), sent = headers.get("fabric-user");
     headers.delete("fabric-user");
-    return app.fetch(new Request(request, { headers }), this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null));
+    let answer, failed = "";
+    try {
+      const given = await app.fetch(new Request(request, { headers }), this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null));
+      answer = new Response(given.body, given);
+    } catch (error) {
+      failed = String(error?.message ?? error).slice(0, 500) || "It failed";
+      if (said.length > 9) said.pop();
+      keep("server-error", [error]);
+      answer = new Response(null, { status: 500 });
+    }
+    answer.headers.set("fabric-said", encodeURIComponent(JSON.stringify({ failed, said: said.splice(0) })));
+    return answer;
   }
   async take(user) { return JSON.stringify({ mine: Object.fromEntries(await this.mine(user).list()), shared: await app.about?.(this.given(user)) ?? null }); }
   async bring(user, data) { const entries = Object.entries(JSON.parse(data)); for (const [key, value] of entries) await this.mine(user).put(key, value); return entries.length; }
@@ -87,7 +108,7 @@ export class App extends DurableObject {
 }`;
 type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
-const DAY = 86_400_000;
+const DAY = 86_400_000, KEEP = 30 * DAY;
 const biggestFile = 500_000;
 
 export class Kernel extends DurableObject<Env> {
@@ -325,11 +346,34 @@ export class Kernel extends DurableObject<Env> {
     const files = this.filesOf(this.live().id);
     return this.facet("live", files, await codeOf(files), { cpuMs: 100, subRequests: 10 });
   }
-  async runLive(request: Request): Promise<Response> { return (await this.liveFacet()).fetch(request); }
+  async runLive(request: Request): Promise<{ response: Response; version: number }> {
+    const { id } = this.live();
+    return { response: await this.answered("app", id, request, async () => (await this.liveFacet()).fetch(request)), version: id };
+  }
+
+  // Counts how long the app takes, and keeps what it logged and how it failed. A failure goes on to whoever asked.
+  private async answered(place: string, version: number, request: Request, work: () => Promise<Response>): Promise<Response> {
+    const start = Date.now(), page = scrub(new URL(request.url).pathname, 200), problems: Problem[] = [];
+    const add = (type: string, message: string, stack = "") => problems.push({ type, message: scrub(message), stack: scrub(stack, 2000), page: `${request.method} ${page}`, browser: "" });
+    try {
+      const { response, failed, said } = heard(await work());
+      for (const { type, message, stack } of said) add(type, message, stack);
+      if (failed) throw new Error(failed, { cause: "said" });
+      if (response.status >= 500) add("server-error", `The app answered ${response.status}`);
+      return response;
+    } catch (error) {
+      if (!(error instanceof Error && error.cause === "said")) add("server-error", String(error instanceof Error ? error.message : error), error instanceof Error ? error.stack : "");
+      throw error;
+    } finally { await this.report(place, version, { problems, speed: [["server", Date.now() - start]] }); }
+  }
 
   // What the app says a copy may have. The app decides, so this is public.
   async share(): Promise<string> {
-    try { return await (await this.liveFacet()).share(); } catch (error) { console.error("share", error); return "{}"; }
+    try { return await (await this.liveFacet()).share(); } catch (error) { await this.failed("share", error); return "{}"; }
+  }
+  private failed(what: string, error: unknown) {
+    console.error(what, error);
+    return this.report("app", this.live().id, { problems: [{ type: "server-error", message: scrub(`${what}(): ${error instanceof Error ? error.message : error}`), stack: "", page: "", browser: "" }], speed: [] });
   }
 
   async runFork(id: number, request: Request): Promise<Response | null> {
@@ -341,7 +385,7 @@ export class Kernel extends DurableObject<Env> {
       this.rows("UPDATE pulls SET seeded = 1 WHERE id = ?", id); // First, so that two visitors at once don't both fill it.
       await app.seed(await this.share());
     }
-    return app.fetch(request);
+    return this.answered(`fork-${id}`, 0, request, () => app.fetch(request));
   }
 
   // New code has to answer on a copy of the public data before it goes live. The copy goes afterwards.
@@ -351,7 +395,8 @@ export class Kernel extends DurableObject<Env> {
     try {
       const app = this.facet(name, files, await codeOf(files), { cpuMs: 50, subRequests: 5 });
       await app.seed(await this.share());
-      const answer = await app.fetch(new Request("https://try.invalid/"));
+      const { response: answer, failed } = heard(await app.fetch(new Request("https://try.invalid/")));
+      if (failed) throw new Error(failed);
       await answer.arrayBuffer();
       if (answer.status >= 500) throw new Error(`its front page answers ${answer.status}`);
     } catch (error) {
@@ -434,10 +479,81 @@ export class Kernel extends DurableObject<Env> {
       const [user] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", id);
       if (!user) throw new Refused(404, "There is no such account");
       try { await (await this.liveFacet()).forget(user); } catch (error) {
-        console.error("forget", error);
+        await this.failed("forget", error);
         throw new Refused(500, "The app couldn't delete the data, so the account is still there. Ask the site's owner");
       }
       for (const [table, column] of [["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
+      return { ok: true };
+    });
+  }
+
+  // --- Health: what went wrong, and how fast it was. See kernel/reports.ts ---
+
+  // A place is "app", "kernel" or "fork-<id>". Whoever sends a report names it, so it has to be there.
+  private isPlace(place: string, version: number): boolean {
+    const fork = /^fork-(\d+)$/.exec(place);
+    if (fork) return version === 0 && this.rows("SELECT 1 FROM pulls WHERE id = ?", Number(fork[1])).length > 0;
+    return /^(app|kernel)$/.test(place) && this.rows("SELECT 1 FROM versions WHERE id = ?", version).length > 0;
+  }
+
+  // One sender's reports, counted in memory: 30 at once, then one every two seconds. So no address is kept for this.
+  private senders = new Map<string, { left: number; at: number }>();
+  private mayReport(sender: string, burst: number, each: number): boolean {
+    const now = Date.now(), had = this.senders.get(sender), left = Math.min(burst, (had?.left ?? burst) + (now - (had?.at ?? now)) / each);
+    if (this.senders.size > 5000) this.senders.clear();
+    this.senders.set(sender, { left: Math.max(left - 1, 0), at: now });
+    return left >= 1;
+  }
+  async takeReports(place: string, version: number, reports: Reports, sender: string): Promise<number> {
+    if (!this.isPlace(place, version)) return 404;
+    if (!this.mayReport(sender, 30, 2000) || !this.mayReport("everyone", 600, 100)) return 429;
+    if (this.closed.size > 2000) this.closed.clear();
+    for (const visit of reports.closed ?? []) this.closed.add(visit);
+    await this.report(place, version, { ...reports, problems: reports.problems.filter(({ visit }) => !visit || !this.closed.has(visit)) });
+    return 204;
+  }
+
+  // Reports never stop what they are about, so this doesn't throw.
+  async report(place: string, version: number, { problems, speed }: Reports) {
+    if (this.env.REPORTS === "off") return;
+    try {
+      const now = Date.now(), old = now - KEEP;
+      for (const problem of problems) {
+        const key = await groupOf(place, problem), { type, message, stack, page, browser } = problem;
+        this.rows(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last`,
+          key, place, type, message, stack, page, browser, version, version, now, now);
+      }
+      if (problems.length) {
+        this.rows("DELETE FROM problems WHERE last < ?", old);
+        // Each place keeps its own newest, so nobody can push out the app's problems with a fork's.
+        this.rows("DELETE FROM problems WHERE place = ?1 AND key NOT IN (SELECT key FROM problems WHERE place = ?1 ORDER BY last DESC LIMIT 200)", place);
+      }
+      const day = Math.floor(now / DAY);
+      for (const [metric, value] of speed) this.rows("INSERT INTO speed VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1", place, version, metric, day, stepOf(metric, value));
+      if (speed.length && this.cleaned !== day) { this.cleaned = day; this.rows("DELETE FROM speed WHERE day < ?", Math.floor(old / DAY)); }
+    } catch (error) { console.error("report", error); }
+  }
+  private cleaned = 0;
+  private closed = new Set<string>(); // A page that closed says so seconds before the next one asks, so memory is enough.
+
+  // Of one place, or of all.
+  health(place?: string): Health {
+    const only = place ? "WHERE place = ?" : "", args = place ? [place] : [], after = Date.now() - KEEP;
+    const problems = this.rows<ProblemGroup>(`SELECT key, place, type, message, stack, page, browser, first_version AS firstVersion, last_version AS lastVersion, count, first, last FROM problems ${only} ORDER BY last DESC LIMIT 200`, ...args).filter(({ last }) => last > after);
+    const groups = new Map<string, { place: string; version: number; metric: string; steps: { step: number; n: number }[] }>();
+    for (const { step, n, ...group } of this.rows<{ place: string; version: number; metric: string; step: number; n: number }>(`SELECT place, version, metric, step, sum(n) AS n FROM speed ${only} GROUP BY place, version, metric, step`, ...args)) {
+      const key = Object.values(group).join(" ");
+      if (!groups.has(key)) groups.set(key, { ...group, steps: [] });
+      groups.get(key)!.steps.push({ step, n });
+    }
+    const speed = [...groups.values()].map(({ steps, ...group }) => ({ ...group, visits: steps.reduce((sum, { n }) => sum + n, 0), p75: p75(group.metric, steps) })).sort((a, b) => b.version - a.version);
+    return { problems, speed };
+  }
+  // It comes back if it happens again.
+  clearProblem(key: string): Promise<Outcome> {
+    return outcome(async () => {
+      if (!this.rows("DELETE FROM problems WHERE key = ? RETURNING key", key).length) throw new Refused(404, "There is no such problem");
       return { ok: true };
     });
   }
@@ -462,6 +578,13 @@ const differing = (a: Files, b: Files) => [...new Set([...Object.keys(a), ...Obj
 const revisionOf = (files: Files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
 const codeOf = (files: Files) => revisionOf(Object.fromEntries(Object.entries(files).filter(([path]) => inApp(path))));
 const line = (text: string) => (text ?? "").trim().split("\n")[0].slice(0, 120);
+
+// Takes off the header that START puts on an answer.
+function heard(answer: Response): { response: Response; failed: string; said: { type: string; message: string; stack: string }[] } {
+  const response = new Response(answer.body, answer), { failed, said } = JSON.parse(decodeURIComponent(answer.headers.get("fabric-said")!));
+  response.headers.delete("fabric-said");
+  return { response, failed, said };
+}
 
 // An error that crosses to the Worker loses its status, so results travel as values.
 async function outcome(work: () => Promise<unknown>, good = 200): Promise<Outcome> {

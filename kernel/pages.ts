@@ -1,10 +1,13 @@
 // The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
+import { METRICS, type Health, type ProblemGroup } from "./reports.ts";
 import type { Message, Pull, Version } from "./store.ts";
 import type { Who } from "./sign-in.ts";
 
 export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
 export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
+
+const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
 
 export function page(title: string, body: string, options: { status?: number; script?: string; headers?: HeadersInit } = {}): Response {
   const headers = new Headers(options.headers);
@@ -25,7 +28,7 @@ export function page(title: string, body: string, options: { status?: number; sc
 ${options.script ? `<script type="module" src="/_fabric/browser/${options.script}"></script>` : ""}
 </head>
 <body>
-<nav><a href="/">Back to the app</a> <a href="/_fabric/try">Try a change</a> <a href="/_fabric/changes">Changes</a> <a href="/_fabric/forks">Forks</a> <a href="/_fabric/account">Your account</a> <a href="/_fabric/admin">Owner</a></nav>
+<header><nav aria-label="This site">${NAV.map(([to, name, titles = name]) => `<a href="${to}"${titles === title ? ' aria-current="page"' : ""}>${name}</a>`).join(" ")}</nav></header>
 <main>
 ${body}
 </main>
@@ -39,6 +42,7 @@ const privacy = `<ul>
 <li>The app learns your name and a number for you that is different on every site.</li>
 <li>The site's owner can read what you keep here. So can the app's code, and the owner decides what that code is.</li>
 <li>What you share with others in the app is theirs to see. The app decides what that is.</li>
+<li>Its pages <a href="/_fabric/reports">report errors and speed</a>, without your name. You can turn that off.</li>
 </ul>`;
 
 const state = (pull: Pull) => (pull.status === "merged" ? `merged in version ${pull.version}` : pull.status);
@@ -57,51 +61,105 @@ export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from th
 
 const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
 
+// On the owner page a long diff waits behind a line, so that the next request is in sight.
+const code = (diff: Record<string, string>) => {
+  const paths = Object.keys(diff), lines = Object.values(diff).join("\n").split("\n").length;
+  return paths.length ? `<details class="code"${lines <= 30 ? " open" : ""}><summary>The code: ${paths.length === 1 ? escape(paths[0]) : `${paths.length} files`}</summary>${diffs(diff)}</details>` : "";
+};
+const rest = (note: string) => (note.trim().includes("\n") || note.trim().length > 120 ? `<div class="words">${escape(note.trim())}</div>` : "");
+
 export const changePage = (pull: Pull & { diff: Record<string, string> }) => page(`Change ${pull.id}`, `<h1>#${pull.id} ${title(pull.note)}</h1>
 <p>${state(pull)}. From ${escape(pull.by)}, ${when(pull.at)}, for version ${pull.base}.</p>
 ${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
-<div class="words">${escape(pull.note)}</div>
+${rest(pull.note)}
 ${pull.words ? "" : `<p class="actions"><a class="button" href="/_fabric/try#change=${pull.id}">Open this fork in your browser</a>${pull.running ? ` <a class="button" href="/_fabric/forks/${pull.id}/">Open the fork running here</a>` : ""}</p>
 ${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
 ${diffs(pull.diff)}`);
 
+export const reportsPage = (on: boolean, asked: boolean, off: boolean) => page("What pages report", `<h1>What pages report</h1>
+${on ? `<p>Pages on this site, and forks that run on it, tell the owner when something goes wrong and how fast they were.</p>
+<ul>
+<li>Errors in a page, crashes, and things that the browser blocked or warned about: the words of the error, where in the code it was, and which page it was on.</li>
+<li>How long the page took to load and to answer a tap.</li>
+<li>The name and version of your browser, such as "Chrome 159 on Android".</li>
+</ul>
+<p>Your name, your account and your network address aren't kept with it. Email addresses, long numbers, and what comes after ? or # in an address are taken out. An error's own words can still hold something that you typed. All of it is deleted after 30 days without a repeat.</p>
+<p>The owner and their agents can read this. Whoever made a fork can read what comes from that fork.</p>
+<p>An app that runs only inside your browser, from <a href="/_fabric/forks">Forks</a>, sends nothing by itself. If it breaks, you see the words first, and choose.</p>
+<h2>Your choice</h2>
+${asked ? "<p>Your browser asks sites not to share data about you (Global Privacy Control), so your pages report nothing.</p>" : `<form method="post" action="/_fabric/reports/choice"><p>${off ? "This browser reports nothing." : "This browser reports."}</p><button name="reports" value="${off ? "on" : "off"}">${off ? "Report again" : "Report nothing from this browser"}</button></form>`}` : "<p>Nothing. The owner turned it off.</p>"}`);
+
+const placeName = (place: string) => (place === "app" ? "The app" : place === "kernel" ? "The kernel's own pages" : `Fork ${place.slice("fork-".length)}`);
+const KINDS: Record<string, string> = { "server-error": "failed on the server", "server-log": "logged by the server code", "server-warning": "warned by the server code", error: "error in the page", "unhandled-rejection": "failed promise in the page", "load-error": "didn't load", "csp-violation": "security policy", crash: "crash", "tab-died": "crash", deprecation: "outdated code", intervention: "stopped by the browser", "slow-frame": "slow", told: "sent by a visitor" };
+const problemItem = (problem: ProblemGroup) => `<details><summary>${escape(problem.message)} <span>${escape(KINDS[problem.type] ?? problem.type)}, ${problem.count === 1 ? "once" : `${problem.count} times`}, last ${when(problem.last)}</span></summary>
+<p>${problem.lastVersion ? `Since version ${problem.firstVersion}${problem.lastVersion > problem.firstVersion ? `, last in version ${problem.lastVersion}` : ""}. ` : ""}${problem.page ? `On <code>${escape(problem.page)}</code>. ` : ""}${escape(problem.browser)}</p>
+${problem.stack ? `<pre>${escape(problem.stack)}</pre>` : ""}
+<form method="post" action="/_fabric/admin/problem-clear">${button("key", escape(problem.key), "Clear it")}</form></details>`;
+const speedTable = (speed: Health["speed"]) => {
+  const versions = [...new Set(speed.map(({ version }) => version))].slice(0, 5), metrics = Object.entries(METRICS).filter(([metric]) => speed.some((one) => one.metric === metric));
+  return `<div class="wide"><table><thead><tr><th>${versions[0] ? "Version" : ""}</th>${metrics.map(([, { name }]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${versions.map((version) => `<tr><th>${version || "All"}</th>${metrics.map(([metric, { good }]) => {
+    const one = speed.find((some) => some.version === version && some.metric === metric);
+    return one ? `<td${one.p75 > good ? ' class="removed"' : ""}>${metric === "CLS" ? one.p75.toFixed(2) : `${one.p75} ms`}${one.p75 > good ? " (slow)" : ""} <span>${one.visits}×</span></td>` : "<td></td>";
+  }).join("")}</tr>`).join("")}</tbody></table></div>`;
+};
+const healthSection = ({ problems, speed }: Health) => {
+  const places = [...new Set([...problems, ...speed].map(({ place }) => place))].sort((a, b) => Number(b === "app") - Number(a === "app") || (a < b ? -1 : 1));
+  return places.map((place) => {
+    const wrong = problems.filter((problem) => problem.place === place), fast = speed.filter((one) => one.place === place);
+    const body = `${wrong.map(problemItem).join("") || "<p>No problems in the last 30 days.</p>"}${fast.length ? speedTable(fast) : ""}`;
+    return place === "app" ? `<h3>${placeName(place)}</h3>${body}` : `<details class="place"><summary>${placeName(place)} <span>${wrong.length === 1 ? "1 problem" : `${wrong.length} problems`}</span></summary>${body}</details>`;
+  }).join("") || "<p>Nothing yet.</p>";
+};
+
 const button = (name: string, value: string, label: string, kind = "") => `<button name="${name}" value="${value}"${kind && ` class="${kind}"`}>${label}</button>`;
 
-const review = (pull: Pull & { diff: Record<string, string> }) => `<details${pull.status === "open" ? " open" : ""}><summary>#${pull.id} ${title(pull.note)} <span>${state(pull)}${pull.running ? ", running" : ""}</span></summary>
-<div class="words">${escape(pull.note)}</div>
+const review = (pull: Pull & { diff: Record<string, string> }) => `<details${pull.status === "open" && pull.kind === "pull" ? " open" : ""}><summary>#${pull.id} ${title(pull.note)} <span>${state(pull)}${pull.running ? ", running" : ""}</span></summary>
+${rest(pull.note)}
 ${pull.deployOnly.length ? `<p>${escape(pull.deployOnly.join(", "))} can only change with a deploy. Take the change into your repository, then mark this as accepted.</p>` : ""}
 ${pull.words ? "" : `<p><a href="/_fabric/try#change=${pull.id}">Open it in your browser</a>${pull.running ? `, or <a href="/_fabric/forks/${pull.id}/">as it runs here</a>` : ""}</p>`}
-${diffs(pull.diff)}
+${code(pull.diff)}
 <form method="post" action="/_fabric/admin/pull"><input type="hidden" name="id" value="${pull.id}"><input type="hidden" name="revision" value="${escape(pull.revision ?? "")}">
 ${pull.status === "open" ? `<label>Answer, which everyone can read (optional)<textarea name="answer" rows="2"></textarea></label><div class="actions">${pull.words || pull.deployOnly.length ? "" : button("action", "merge", "Merge", "main")} ${pull.words ? "" : pull.running ? button("action", "stop", "Stop the fork") : button("action", "run", "Run as a fork")} ${button("action", "accept", "Mark as accepted")} ${button("action", "close", "Close")}</div>` : pull.status === "merged" ? "" : `<div class="actions">${button("action", "reopen", "Reopen")}</div>`}
 </form></details>`;
 
 export interface AdminView {
   who: Who; access: boolean; done: string; pulls: (Pull & { diff: Record<string, string> })[]; forks: (Pull & { diff: Record<string, string> })[]; versions: Version[];
-  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number;
+  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number; health: Health;
 }
-export const adminPage = ({ who, access, done, pulls, forks, versions, inbox, agents, accounts, people }: AdminView) => page("Owner", `<h1>Owner</h1>
-<form method="post" action="/_fabric/admin/sign-out" class="actions"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a href="/cdn-cgi/access/logout">Sign out</a>` : `<button>Sign out</button>`}</form>
+const section = (id: string, name: string, body: string, intro = "") => `<section id="${id}" class="panel"><h2>${name}</h2>${intro && `<p>${intro}</p>`}
+${body}</section>`;
+
+export const adminPage = ({ who, access, done, pulls, forks, versions, inbox, agents, accounts, people, health }: AdminView) => {
+  const open = pulls.filter(({ status }) => status === "open").length, waiting = inbox.filter((one) => one.waiting).length, wrong = health.problems.filter(({ place }) => place === "app").length;
+  const jump = ([to, name, n, calls]: [string, string, number, boolean?]) => `<li><a href="#${to}">${name} <b${calls && n ? ' class="calls"' : ""}>${n}</b></a></li>`;
+  return page("Owner", `<div class="top"><h1>Owner</h1>
+<form method="post" action="/_fabric/admin/sign-out"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a class="button quiet" href="/cdn-cgi/access/logout">Sign out</a>` : `<button class="quiet">Sign out</button>`}</form></div>
 ${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
-<p class="actions"><a class="button" href="/_fabric/try?owner">Edit the app</a></p>
-<h2>Pull requests</h2>
-${pulls.map(review).join("") || "<p>None yet.</p>"}
-<h2>Forks</h2>
-<p>Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.</p>
-${forks.map(review).join("") || "<p>None yet.</p>"}
-<h2>Inbox</h2>
-${inbox.map(({ conversation, waiting, messages }) => `<details${waiting ? " open" : ""}><summary>${title(messages[0].body)} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
-${messages.map((message) => `<div class="words"><strong>${escape(message.by)}</strong> ${when(message.at)}\n${escape(message.body)}</div>`).join("")}
-<form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`).join("") || "<p>No messages yet.</p>"}
-<h2>Versions</h2>
-<ul class="list">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo">${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo") : ""}</form></li>`).join("")}</ul>
-<h2>People</h2>
-<p>${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey.</p>
-${accounts.length ? `<details><summary>Newest accounts</summary><ul class="list">${accounts.map((account) => `<li><form method="post" action="/_fabric/admin/account-remove">${escape(account.name)} <span>since ${when(account.at)}</span> ${button("id", account.id, "Delete with its data")}</form></li>`).join("")}</ul></details>` : ""}
-<h2>Your agents</h2>
-${access ? "<p>Agents use the Access service token, at <code>/_fabric/admin/mcp</code>.</p>" : `<p>An agent with a key can use the tools at <code>/_fabric/admin/mcp</code>: read, answer, close and make forks.</p>
-<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove">${escape(agent.name)} <span>since ${when(agent.at)}</span> ${button("id", agent.id, "Take the key back")}</form></li>`).join("")}</ul>
-<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60"></label><button>Make a key</button></form>`}`);
+<nav class="jump" aria-label="On this page"><ul>${([["inbox", "Inbox", waiting, true], ["pulls", "Pull requests", open, true], ["health", "Problems", wrong, true], ["forks", "Forks", forks.length], ["versions", "Versions", versions.length], ["people", "People", people], ["agents", "Agents", agents.length]] as [string, string, number, boolean?][]).filter(([id]) => !(access && id === "agents")).map(jump).join("")}</ul></nav>
+<p class="actions"><a class="button main" href="/_fabric/try?owner">Edit the app</a></p>
+${section("inbox", "Inbox", inbox.map(({ conversation, waiting, messages }) => `<details${waiting ? " open" : ""}><summary>${escape(messages[0].body.trim().split("\n")[0].slice(0, 60))}${messages[0].body.trim().length > 60 ? "…" : ""} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
+${messages.map((message) => `<div class="words ${message.by === "sender" ? "" : "ours"}"><p><strong>${message.by === "sender" ? "They" : escape(message.by)}</strong> ${when(message.at)}</p>${escape(message.body)}</div>`).join("")}
+<form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`).join("") || `<p class="none">No messages yet. Anyone can write to you through <code>/_fabric/inbox</code>.</p>`)}
+${section("pulls", "Pull requests", pulls.map(review).join("") || `<p class="none">None yet. Changes that others offer wait here for you.</p>`)}
+${section("health", "Health", healthSection(health), `The last 30 days. Speeds are what three out of four visits beat. <a href="/_fabric/reports">What pages report</a>`)}
+${section("forks", "Forks", forks.map(review).join("") || `<p class="none">None yet.</p>`, "Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.")}
+${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b>${version.id}</b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
+${section("people", "People", accounts.length ? `<details><summary>Newest accounts</summary><ul class="list">${accounts.map((account) => `<li><form method="post" action="/_fabric/admin/account-remove"><div>${escape(account.name)} <span>since ${when(account.at)}</span></div> ${button("id", account.id, "Delete with its data", "quiet")}</form></li>`).join("")}</ul></details>` : "", `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey.`)}
+${section("agents", "Your agents", access ? "" : `<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove"><div>${escape(agent.name)} <span>since ${when(agent.at)}</span></div> ${button("id", agent.id, "Take the key back", "quiet")}</form></li>`).join("")}</ul>
+<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`, access ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>." : "An agent with a key can read, answer, close and make forks, at <code>/_fabric/admin/mcp</code>.")}`);
+};
+
+// The only time that the key is shown.
+export const keyPage = (name: string, key: string, at: string) => {
+  const field = (id: string, label: string, value: string, does: string, main = "") => `<div class="copy"><label for="${id}">${label}</label><input id="${id}" value="${escape(value)}" readonly spellcheck="false"><button data-copy="${id}"${main && ` class="${main}"`}>${does}</button></div>`;
+  return page("A new key", `<h1>A key for ${escape(name)}</h1>
+<p>Copy it now. It isn't shown again.</p>
+<div class="panel">${field("key", "Key", key, "Copy key", "main")}
+${field("at", "MCP address", at, "Copy address")}
+${field("command", "Or all of it, as a command for Claude Code", `claude mcp add --transport http fabric-${new URL(at).hostname.split(".")[0]} ${at} --header "Authorization: Bearer ${key}"`, "Copy command")}
+<p>Any other agent sends the key as <code>Authorization: Bearer</code>. Whoever has it can act as this agent, so don't put it in a chat or a repository.</p></div>
+<p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
+};
 
 export const accountPage = (host: string, me: { name: string; passkeys: number } | null) => page("Your account", me ? `<h1>${escape(me.name)}</h1>
 <p>You're signed in at ${escape(host)}. <button id="leave">Sign out</button></p>
@@ -138,6 +196,7 @@ ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" req
 export const tryPage = () => page("Try a change", `<h1 id="name">Try a change</h1>
 <p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p>
 <p class="actions" id="visiting" hidden><button id="edit-it">Change it</button> <button id="share-it">Copy the link</button> <span role="status"></span></p>
+<div id="tell" hidden><p>Something went wrong in this app. Whoever made it, and this site's owner, would get these words:</p><pre></pre><p class="actions"><button>Tell them</button> <span role="status"></span></p></div>
 <div class="bench">
 <form id="edit">
 <label>File <select name="path"></select></label>
