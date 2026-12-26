@@ -509,6 +509,15 @@ export class Kernel extends DurableObject<Env> {
       return { ok: true };
     });
   }
+  ensureOwnerAccount(user: User, passkey: { id: string; publicKey: string; counter: number }) {
+    this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, Date.now());
+    const existing = this.passkey(passkey.id);
+    if (!existing) {
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter) VALUES (?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter);
+    } else if (existing.account === user.id && passkey.counter > existing.counter) {
+      this.rows("UPDATE account_passkeys SET counter = ? WHERE id = ?", passkey.counter, passkey.id);
+    }
+  }
   renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }
   accounts(): (User & { at: number })[] { return this.rows("SELECT id, name, at FROM accounts ORDER BY at DESC LIMIT 200"); }
   accountCount(): number { return this.rows<{ n: number }>("SELECT count(*) AS n FROM accounts")[0].n; }

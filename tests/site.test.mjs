@@ -33,21 +33,28 @@ const tool = async (name, args = {}, key = agent) => {
 };
 const heading = (old, words) => [{ path: "app/page.html", old, new: words }];
 
-// A passkey in software: what a phone would answer.
-const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
+// Passkeys in software: what a phone would answer.
 const sha = (data) => createHash("sha256").update(data).digest(), b64 = (data) => Buffer.from(data).toString("base64url");
 const said = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: site, crossOrigin: false }));
-const created = (challenge) => {
-  const { x, y } = publicKey.export({ format: "jwk" });
-  const cose = Buffer.concat([Buffer.from("a5010203262001215820", "hex"), Buffer.from(x, "base64url"), Buffer.from("225820", "hex"), Buffer.from(y, "base64url")]);
-  const data = Buffer.concat([sha("localhost"), Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, 16]), credential, cose]);
-  const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461", "hex"), Buffer.from([0x58, data.length]), data]);
-  return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(said("webauthn.create", challenge)), attestationObject: b64(attestation) } };
+const makePasskey = () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
+  const created = (challenge) => {
+    const { x, y } = publicKey.export({ format: "jwk" });
+    const cose = Buffer.concat([Buffer.from("a5010203262001215820", "hex"), Buffer.from(x, "base64url"), Buffer.from("225820", "hex"), Buffer.from(y, "base64url")]);
+    const data = Buffer.concat([sha("localhost"), Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, 16]), credential, cose]);
+    const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461", "hex"), Buffer.from([0x58, data.length]), data]);
+    return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(said("webauthn.create", challenge)), attestationObject: b64(attestation) } };
+  };
+  let counter = 0;
+  const signed = (challenge) => {
+    const count = Buffer.alloc(4);
+    count.writeUInt32BE(++counter, 0);
+    const data = Buffer.concat([sha("localhost"), Buffer.from([0x05]), count]), client = said("webauthn.get", challenge);
+    return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(client), authenticatorData: b64(data), signature: b64(sign("sha256", Buffer.concat([data, sha(client)]), privateKey)) } };
+  };
+  return { created, signed };
 };
-const signed = (challenge) => {
-  const data = Buffer.concat([sha("localhost"), Buffer.from([0x05, 0, 0, 0, 1])]), client = said("webauthn.get", challenge);
-  return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(client), authenticatorData: b64(data), signature: b64(sign("sha256", Buffer.concat([data, sha(client)]), privateKey)) } };
-};
+const ownerKey = makePasskey(), samKey = makePasskey();
 const step = (name, body, origin = site) => post(`/_fabric/admin/sign-in/${name}`, body, { origin });
 
 test("a stranger can find and read the source, and every hash is right", async () => {
@@ -80,15 +87,41 @@ test("nobody gets in without the setup code or the passkey", async () => {
 
 test("the owner makes a passkey once, and signs in with it", async () => {
   const { options, id } = await (await step("new-options", { code, name: "Pat" })).json();
-  assert.equal((await step("new", { code, id, response: created(options.challenge) })).status, 200);
+  assert.equal((await step("new", { code, id, response: ownerKey.created(options.challenge) })).status, 200);
   assert.equal((await step("new-options", { code, name: "Eve" })).status, 403, "a code works once");
-  const again = await (await step("options", {})).json(), answer = signed(again.options.challenge);
+  const again = await (await step("options", {})).json(), answer = ownerKey.signed(again.options.challenge);
   const entered = await step("check", { id: again.id, response: answer });
   assert.equal(entered.status, 200);
-  assert.match(entered.headers.get("set-cookie"), /Path=\/_fabric\/admin; HttpOnly; SameSite=Strict/);
-  cookie = entered.headers.get("set-cookie").split(";")[0];
+  const setCookies = entered.headers.getSetCookie();
+  const adminCookieHeader = setCookies.find((c) => c.startsWith("fabric_session="));
+  const accountCookieHeader = setCookies.find((c) => c.startsWith("fabric_account="));
+  assert.match(adminCookieHeader ?? "", /Path=\/_fabric\/admin; HttpOnly; SameSite=Strict/);
+  assert.match(accountCookieHeader ?? "", /Path=\/; HttpOnly; SameSite=Lax/);
+  cookie = adminCookieHeader.split(";")[0];
+  let ownerAcct = accountCookieHeader.split(";")[0];
   assert.equal((await step("check", { id: again.id, response: answer })).status, 400, "an answer works once");
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /Signed in as <strong>Pat/);
+  assert.match(await (await get("/", { cookie: ownerAcct })).text(), /Your account, Pat/);
+  const ownerAcctPage = await (await get("/_fabric/account", { cookie: ownerAcct })).text();
+  assert.match(ownerAcctPage, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
+  assert.match(ownerAcctPage, /Pat/);
+  assert.equal((await get("/_fabric/admin", { cookie: ownerAcct })).status, 401, "account cookie alone never grants admin");
+
+  // Owner passkey also works directly on /_fabric/account sign-in.
+  const acctOpts1 = await (await accountPost("options", {})).json();
+  const acctIn1 = await accountPost("check", { id: acctOpts1.id, response: ownerKey.signed(acctOpts1.options.challenge) });
+  assert.equal(acctIn1.status, 200);
+  ownerAcct = acctIn1.headers.get("set-cookie").split(";")[0];
+  assert.match(await (await get("/", { cookie: ownerAcct })).text(), /Your account, Pat/);
+
+  // Backfill path: deleting the visitor account row and signing in again at /_fabric/account re-links from sign-in:owner.
+  assert.equal((await accountPost("delete", {}, { cookie: ownerAcct })).status, 200);
+  const acctOpts2 = await (await accountPost("options", {})).json();
+  const acctIn2 = await accountPost("check", { id: acctOpts2.id, response: ownerKey.signed(acctOpts2.options.challenge) });
+  assert.equal(acctIn2.status, 200);
+  const ownerAcct2 = acctIn2.headers.get("set-cookie").split(";")[0];
+  assert.match(await (await get("/", { cookie: ownerAcct2 })).text(), /Your account, Pat/);
+
   const page = await (await owner("agent", { name: "Pat's agent" })).text();
   agent = /fabric_[\w-]+/.exec(page)[0];
 });
@@ -215,10 +248,10 @@ test("anyone can make an account, and the app hears who they are", async () => {
   await owner("undo", { id: await live() }); // Back to the garden.
   assert.equal((await post("/_fabric/account/new-options", { name: "Eve" }, { origin: "null" })).status, 403, "the app's pages can't do this");
   assert.equal((await accountPost("new-options", { name: " \u202e " })).status, 400);
-  const { options, id } = await (await accountPost("new-options", { name: "Sam <b>" })).json(), made = await accountPost("new", { id, response: created(options.challenge) });
+  const { options, id } = await (await accountPost("new-options", { name: "Sam <b>" })).json(), made = await accountPost("new", { id, response: samKey.created(options.challenge) });
   assert.equal(made.status, 200);
   assert.match(made.headers.get("set-cookie"), /Path=\/; HttpOnly; SameSite=Lax/);
-  const again = await (await accountPost("options", {})).json(), entered = await accountPost("check", { id: again.id, response: signed(again.options.challenge) });
+  const again = await (await accountPost("options", {})).json(), entered = await accountPost("check", { id: again.id, response: samKey.signed(again.options.challenge) });
   assert.equal(entered.status, 200);
   const sam = session(entered), front = await get("/", { cookie: sam }), page = await front.text();
   assert.match(page, /Your account, Sam &#60;b&#62;/);
@@ -359,13 +392,14 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
 });
 
 test("deleting an account takes its data and its sign-in", async () => {
-  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /2 people have/);
   assert.equal((await accountPost("delete", {})).status, 401);
   assert.equal((await accountPost("delete", {}, { cookie: account })).status, 200);
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
   assert.equal((await get("/_fabric/account/data", { cookie: account })).status, 401);
   assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
   const again = await (await accountPost("options", {})).json();
-  assert.equal((await accountPost("check", { id: again.id, response: signed(again.options.challenge) })).status, 403);
+  assert.equal((await accountPost("check", { id: again.id, response: samKey.signed(again.options.challenge) })).status, 403);
 });
 
 const problems = async (place, key = agent) => JSON.parse((await tool("read_health", place ? { place } : {}, key)).text);

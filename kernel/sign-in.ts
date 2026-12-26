@@ -6,7 +6,7 @@
 //
 // This is only asked about addresses under /_fabric/admin, and the session cookie is only sent there.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
-import { passkeysFor, random, toBytes, toText } from "./accounts.ts";
+import { passkeysFor, random, startAccountSession, toBytes, toText } from "./accounts.ts";
 import { identify, isAccessConfigured } from "./access.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
 import type { Env, Kernel } from "./store.ts";
@@ -40,6 +40,19 @@ export async function whoIs(request: Request, env: Env, store: Store): Promise<W
   if (!cookie) return null;
   const session = await get<{ name: string; until: number }>(store, `session:${await sha256(cookie)}`);
   return session && session.until > Date.now() ? { role: "owner", name: session.name } : null;
+}
+
+export async function ownerPasskey(store: Store, credentialId: string): Promise<{ owner: { userId: string; name: string }; passkey: Passkey } | null> {
+  const owner = await get<Owner>(store, "owner");
+  const passkey = owner?.passkeys.find(({ id }) => id === credentialId);
+  return owner && passkey ? { owner: { userId: owner.userId, name: owner.name }, passkey } : null;
+}
+export async function usedOwnerPasskey(store: Store, credentialId: string, counter: number): Promise<void> {
+  const owner = await get<Owner>(store, "owner");
+  const passkey = owner?.passkeys.find(({ id }) => id === credentialId);
+  if (!owner || !passkey || counter <= passkey.counter) return;
+  passkey.counter = counter;
+  await put(store, "owner", owner);
 }
 
 export async function signInState(env: Env, store: Store) {
@@ -83,10 +96,13 @@ export async function signInStep(step: string, request: Request, env: Env, store
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     return kept;
   };
-  const start = async (name: string) => {
+  const start = async (owner: { userId: string; name: string }) => {
     const secret = random();
-    await put(store, `session:${await sha256(secret)}`, { name, until: Date.now() + WEEK });
-    return Response.json({ ok: true }, { headers: { "set-cookie": sessionCookie(secret, url, WEEK / 1000), "cache-control": "no-store" } });
+    await put(store, `session:${await sha256(secret)}`, { name: owner.name, until: Date.now() + WEEK });
+    const headers = new Headers({ "cache-control": "no-store" });
+    headers.append("set-cookie", sessionCookie(secret, url, WEEK / 1000));
+    headers.append("set-cookie", await startAccountSession(owner.userId, url, store));
+    return Response.json({ ok: true }, { headers });
   };
   const needCode = async (given: unknown) => {
     if (!(await signInState(env, store)).canSetUp || (await sha256(String(given))) !== (await sha256(env.SETUP_CODE!))) throw new Refused(403, "That setup code doesn't work here");
@@ -106,9 +122,11 @@ export async function signInStep(step: string, request: Request, env: Env, store
     const { verified, registrationInfo } = await verifyRegistrationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: url.origin, expectedRPID: rpID, requireUserVerification: false }).catch(() => { throw new Refused(400, "That passkey didn't check out"); });
     if (!verified || !registrationInfo) throw new Refused(400, "That passkey didn't check out");
     const { credential } = registrationInfo, owner = (await get<Owner>(store, "owner")) ?? { name: kept.name, userId: kept.userId, passkeys: [] };
+    const newKey = { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter };
     await put(store, "used-code", await sha256(env.SETUP_CODE!));
-    await put(store, "owner", { ...owner, passkeys: [...owner.passkeys, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter }] });
-    return start(owner.name);
+    await put(store, "owner", { ...owner, passkeys: [...owner.passkeys, newKey] });
+    await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, newKey);
+    return start(owner);
   }
   if (step === "options") {
     const options = await generateAuthenticationOptions({ rpID, allowCredentials: [], userVerification: "preferred" });
@@ -121,7 +139,8 @@ export async function signInStep(step: string, request: Request, env: Env, store
     if (!verified) throw new Refused(403, "That passkey didn't check out");
     passkey.counter = authenticationInfo.newCounter;
     await put(store, "owner", owner);
-    return start(owner.name);
+    await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, passkey);
+    return start(owner);
   }
   throw new Refused(404, "Not found");
 }

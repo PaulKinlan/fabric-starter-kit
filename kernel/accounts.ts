@@ -6,6 +6,7 @@
 // - Forks never hear who someone is, because strangers wrote them.
 // - The owner's sign-in is separate, in sign-in.ts. An account here can't do what the owner can.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
+import { ownerPasskey, usedOwnerPasskey } from "./sign-in.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
 import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
 
@@ -52,6 +53,12 @@ const cookieOf = (request: Request) => request.headers.get("cookie")?.split(/;\s
 const cookie = (value: string, url: URL, seconds: number) => `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${url.protocol === "https:" ? "; Secure" : ""}`;
 const ticketOf = (secret: string) => sha256(`ticket ${secret}`);
 
+export async function startAccountSession(accountId: string, url: URL, store: Store): Promise<string> {
+  const secret = random();
+  await store.startSession(await ticketOf(secret), accountId, Date.now() + MONTH);
+  return cookie(secret, url, MONTH / 1000);
+}
+
 // For the account page, and for what the app shows. It is no proof that this site's own page sent the request.
 export async function userOf(request: Request, store: Store): Promise<{ user: User; ticket: string } | null> {
   const secret = cookieOf(request);
@@ -89,11 +96,7 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     return kept;
   };
-  const start = async (id: string) => {
-    const secret = random();
-    await store.startSession(await ticketOf(secret), id, Date.now() + MONTH);
-    return json({ ok: true }, { "set-cookie": cookie(secret, url, MONTH / 1000) });
-  };
+  const start = async (id: string) => json({ ok: true }, { "set-cookie": await startAccountSession(id, url, store) });
   const wrong = () => { throw new Refused(403, "That passkey didn't check out"); };
   const unpack = <T>({ status, body }: { status: number; body: string }): T => { const value = JSON.parse(body); if (status >= 400) throw new Refused(status, value.error); return value; };
   const body = async () => JSON.parse(await readBody(request, 20_000)) as Record<string, any>;
@@ -120,12 +123,20 @@ export async function accountStep(step: string, request: Request, env: Env, stor
   }
   if (step === "check") {
     if (!(await store.tryLimit("account-check", sender, 100, 20_000))) throw new Refused(429, "Too many tries. Wait a day");
-    const { id, response } = await body(), kept = await recall<{ challenge: string }>(id), passkey = await store.passkey(String(response?.id));
-    if (!passkey) throw new Refused(403, "No account here has that passkey");
-    const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: response as AuthenticationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID: at.rpID, requireUserVerification: false, credential: { id: passkey.id, publicKey: toBytes(passkey.publicKey), counter: passkey.counter } }).catch(wrong);
+    const { id, response } = await body(), kept = await recall<{ challenge: string }>(id), credId = String(response?.id);
+    const passkey = await store.passkey(credId), fromOwner = await ownerPasskey(store, credId);
+    if (!passkey && !fromOwner) throw new Refused(403, "No account here has that passkey");
+    const key = passkey ?? fromOwner!.passkey;
+    const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: response as AuthenticationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID: at.rpID, requireUserVerification: false, credential: { id: key.id, publicKey: toBytes(key.publicKey), counter: key.counter } }).catch(wrong);
     if (!verified) return wrong();
-    await store.usedPasskey(passkey.id, authenticationInfo.newCounter);
-    return start(passkey.account);
+    if (passkey) {
+      await store.usedPasskey(passkey.id, authenticationInfo.newCounter);
+      if (fromOwner) await usedOwnerPasskey(store, passkey.id, authenticationInfo.newCounter);
+      return start(passkey.account);
+    }
+    await usedOwnerPasskey(store, fromOwner!.passkey.id, authenticationInfo.newCounter);
+    await store.ensureOwnerAccount({ id: fromOwner!.owner.userId, name: fromOwner!.owner.name }, { ...fromOwner!.passkey, counter: authenticationInfo.newCounter });
+    return start(fromOwner!.owner.userId);
   }
   if (step === "claim-code") {
     const account = me().user, input = await body(), claimCode = humanClaimCode();
