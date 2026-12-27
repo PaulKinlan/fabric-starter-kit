@@ -1,6 +1,6 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
-import { accountStep, humanClaimCode, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
+import { accountStep, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
 import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
@@ -626,31 +626,15 @@ async function agents(request: Request, url: URL, store: Store, step: string, se
 // --- /_fabric/account ---
 
 async function account(request: Request, env: Env, url: URL, store: Store, step: string): Promise<Response> {
-  if (request.method === "OPTIONS" && (step === "activity" || step === "claim-code")) {
+  if (request.method === "OPTIONS" && step === "activity") {
     if (request.headers.get("origin") === "null") {
-      const allowMethods = step === "claim-code" ? "POST" : "GET";
-      const allowHeaders = step === "claim-code" ? `content-type, ${TICKET}` : TICKET;
-      return new Response(null, { status: 204, headers: { "access-control-allow-origin": "null", "access-control-allow-methods": allowMethods, "access-control-allow-headers": allowHeaders, vary: "origin", "access-control-max-age": "600" } });
+      return new Response(null, { status: 204, headers: { "access-control-allow-origin": "null", "access-control-allow-methods": "GET", "access-control-allow-headers": TICKET, vary: "origin", "access-control-max-age": "600" } });
     }
     return Response.json({ error: "Forbidden" }, { status: 403, headers: { "cache-control": "no-store" } });
   }
   if (request.method === "POST") {
-    if (step === "claim-code" && request.headers.get("origin") === "null") {
-      // Sandboxed live app pages mint claim codes strictly via the injected per-page fabric-ticket header, never cookies.
-      const headers: HeadersInit = { "cache-control": "private, no-store", "x-content-type-options": "nosniff", "access-control-allow-origin": "null", vary: "origin" };
-      const ticket = request.headers.get(TICKET);
-      const user = ticket ? await store.sessionUser(ticket) : null;
-      if (!user) return Response.json({ error: "Sign in at /_fabric/account" }, { status: 401, headers });
-      if (!(await store.tryLimit("claim-code", user.id, 30, 500))) return Response.json({ error: "Too many claim codes today. Wait a day" }, { status: 429, headers });
-      const raw = await readBody(request, 4096);
-      const input = (raw.trim() ? JSON.parse(raw) : {}) as { scopes?: unknown };
-      const claimCode = humanClaimCode();
-      const out = await store.issueHumanClaimCode(user.id, await sha256(claimCode), parseScopes(input.scopes));
-      const data = JSON.parse(out.body);
-      if (out.status >= 400) return Response.json({ error: data.error }, { status: out.status, headers });
-      return Response.json({ claimCode, accountId: user.id, accountName: user.name, ...data }, { status: 200, headers });
-    }
     // The app's pages are sandboxed and send "null", so neither they nor other sites can do anything here.
+    // That holds for pairing codes too: with one, merged code could get a key that acts for whoever is signed in.
     if (request.headers.get("origin") !== url.origin) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
     return accountStep(step, request, env, store);
   }
