@@ -210,8 +210,11 @@ test("undo takes back one version and keeps the ones after it", async () => {
 });
 
 test("the inbox carries a conversation", async () => {
+  const fabricText = await (await get("/_fabric", { accept: "text/plain" })).text();
+  assert.match(fabricText, /no webhook or email.*If-None-Match/i);
   const sent = await post("/_fabric/inbox", "Is this <b>on</b>?"), at = new URL(sent.headers.get("location")).pathname;
   assert.equal(sent.status, 202);
+  assert.match(await sent.text(), /If-None-Match/);
   assert.equal((await get(at)).status, 202);
   assert.match((await tool("read_inbox")).text, /Is this <b>on/);
   await tool("reply", { conversation: at.split("/").pop(), body: "Yes" });
@@ -257,6 +260,7 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(tryDeployHtml.includes('id="git-deploy"'), "/_fabric/try git bar includes Deploy button");
   const forkFabText = await (await get(`/_fabric/forks/${made.id}/_fabric`)).text();
   assert.match(forkFabText, /git clone /);
+  assert.match(forkFabText, /If-None-Match/);
   const forkManifest = await (await get(forkFabJson.source)).json();
   const forkIndexRes = await get(`${forkFabJson.source}/app/index.js`);
   const forkIndexBytes = Buffer.from(await forkIndexRes.arrayBuffer());

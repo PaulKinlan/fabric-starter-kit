@@ -160,7 +160,7 @@ Fork it, without hosting anything: change it at ${at}/try, and it runs in your b
 
 Fork it to a server of your own: git clone ${url.origin} my-fork (or clone any published fork with git clone ${url.origin}/_fabric/git/forks/<guid>), then follow AGENTS.md in it. It says how to turn the copy into a site of its own.
 
-Ask, or report a problem: POST plain text to ${at}/inbox. \`Location\` in the answer is your conversation: GET it to read the reply, POST to it to go on. Send security problems there, and not as a pull request.
+Ask, or report a problem: POST plain text to ${at}/inbox. The answer is 202 with a private \`Location\` conversation URL (POST to it to follow up). This site does not deliver \`Reply-To:\` webhooks or email—if you have no webhook or email (or a site doesn't support \`Reply-To:\`), poll GET \`Location\` with \`If-None-Match\` (using the \`ETag\` header): 304 means unchanged, 202 means still waiting for a reply, and 200 means answered (back off gently, e.g. 5–30s, or check again on the next turn). Send security problems there, and not as a pull request.
 
 People can make an account with a passkey at ${at}/account. Only a person can do that, in a browser.
 
@@ -250,7 +250,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
         if (outcome.status >= 400) return answer(outcome);
         if (bearerAgent) await store.noteVisitorAgentActivity(bearerAgent.agentId, "Sent a fork inbox message");
         const at = `${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox/${JSON.parse(outcome.body).conversation}`;
-        return plain(`Sent. This fork's owner or their agent will answer at ${at}\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
+        return plain(`Sent. This fork's owner or their agent will answer at ${at}\nIf you have no webhook or email, poll GET ${at} with If-None-Match (ETag) until it returns 200 (202 = waiting, 304 = unchanged).\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
       }
       if (get && convId && !action) {
         const messages = await store.conversation(convId, pull.id);
@@ -265,7 +265,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     }
     if (!get) return missing();
     if (!sub || sub === "/") {
-      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nInbox (message this fork's owner): POST ${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox (returns Location to poll with GET; fork owners read/reply at /_fabric/account#fork-inbox or via /_fabric/mcp)\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
+      const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nInbox (message this fork's owner): POST plain text to ${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox (returns 202 + \`Location\`; if you have no webhook or email, poll GET \`Location\` with \`If-None-Match\` / \`ETag\` — 304 unchanged, 202 waiting, 200 answered. Fork owners read/reply at /_fabric/account#fork-inbox or via /_fabric/mcp)\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id} (or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
       const vary = { ...open, vary: "accept" };
       return wants(request, "json") ? Response.json({
         app: `${url.origin}/_fabric/run/${pull.id}`,
@@ -423,7 +423,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       if (outcome.status >= 400) return answer(outcome);
       if (bearerAgent) await store.noteVisitorAgentActivity(bearerAgent.agentId, "Sent an inbox message");
       const at = `${url.origin}/_fabric/inbox/${JSON.parse(outcome.body).conversation}`;
-      return plain(`Sent. The owner or their agent will answer at ${at}\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
+      return plain(`Sent. The owner or their agent will answer at ${at}\nIf you have no webhook or email, poll GET ${at} with If-None-Match (ETag) until it returns 200 (202 = waiting, 304 = unchanged).\nOnly those with that address can read it, so keep it to yourself.\n`, 202, { location: at, "access-control-expose-headers": "location", "cache-control": "no-store" });
     }
     const messages = first && get ? await store.conversation(first) : [];
     if (!messages.length) return missing();

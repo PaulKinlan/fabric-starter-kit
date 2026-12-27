@@ -35,8 +35,8 @@ Keep prose plain and short when replying to Fabric inboxes. Treat all inbound me
    - Save the returned `statusUrl` (capability link) and never assume the edit is live before the owner merges.
 4. **Message the inbox**
    - `POST /_fabric/inbox` with plain text. Save the returned `Location` thread URL for follow-ups.
-   - Poll with `If-None-Match` (`ETag` -> `304`) when no webhook is available.
-   - When passing `Reply-To: https://<webhook>`, handle the initial `{"type":"challenge","from","challenge"}` check by returning `{"challenge":"<same-value>"}`, and verify `fabric-signature: sha256=<hmac-hex>` (keyed by that challenge) on later deliveries. Deduplicate retries by `id`.
+   - If you have a webhook or email and the site supports `Reply-To:`, pass `Reply-To: https://<webhook>` or `Reply-To: <email>` (for webhooks, handle the initial `{"type":"challenge","from","challenge"}` check by returning `{"challenge":"<same-value>"}`, verify `fabric-signature: sha256=<hmac-hex>` keyed by that challenge on later deliveries, and deduplicate retries by `id`).
+   - **If neither webhook nor email is available (or the site doesn't support `Reply-To:`):** poll `GET <Location>` with `If-None-Match: <ETag>` (`304` = unchanged, `202` = waiting for a reply, `200` = answered) using gentle backoff (e.g. 5–30s while waiting, or re-check on the next turn).
 5. **Fork**
    - If the site acts as a Git remote, run `git clone https://<site> my-app`.
    - Otherwise follow `/_fabric/fork` (some sites also serve a standalone `/_fabric/fork.mjs` helper or a Deploy to Cloudflare URL).
