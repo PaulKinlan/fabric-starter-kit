@@ -151,7 +151,15 @@ export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, legacy
 }).join("")}</ul>
 <label>Device name (optional)<input id="owner-passkey-label" name="label" maxlength="48" autocomplete="off" placeholder="e.g. Laptop or YubiKey"></label>
 <p class="actions"><button id="owner-add-passkey" class="main" type="button">Add a passkey for ${escape(host)}</button></p>
-${legacyRpID ? `<p>${legacyAccountCount === 0 ? `All visitor accounts have a native passkey for <code>${escape(host)}</code>.` : `${legacyAccountCount} ${legacyAccountCount === 1 ? "account still only has" : "accounts still only have"} a legacy passkey from <code>${escape(legacyRpID)}</code>.`} Once you and your users have native passkeys for <code>${escape(host)}</code>, remove <code>PASSKEY_HOME</code> and <code>ADDRESSES</code> from Cloudflare Worker settings.</p>` : ""}`, `Manage passkeys for signing in at <code>/_fabric/admin</code>.`);
+${legacyRpID ? `<p id="owner-legacy-count">${legacyAccountCount === 0 ? `All visitor accounts have a native passkey for <code>${escape(host)}</code>.` : `${legacyAccountCount} ${legacyAccountCount === 1 ? "account still only has" : "accounts still only have"} a legacy passkey from <code>${escape(legacyRpID)}</code>.`} Once you and your users have native passkeys for <code>${escape(host)}</code>, remove <code>PASSKEY_HOME</code> and <code>ADDRESSES</code> from Cloudflare Worker settings.</p>` : ""}
+<details><summary>Moving this site to a new domain?</summary>
+<ol>
+<li>Attach the new domain to this Worker (keep <code>${escape(host)}</code> working during the move).</li>
+<li>Set <code>PASSKEY_HOME=${escape(host)}</code> and <code>ADDRESSES=&lt;new-domain&gt;</code> in Cloudflare Worker settings (Variables and Secrets).</li>
+<li>Sign in at <code>https://&lt;new-domain&gt;/_fabric/admin</code> with your existing passkey, then add a native passkey for <code>&lt;new-domain&gt;</code> here (it covers both <code>/_fabric/admin</code> and <code>/_fabric/account</code>).</li>
+<li>Once migrated, remove <code>PASSKEY_HOME</code> and <code>ADDRESSES</code> so the site no longer depends on <code>${escape(host)}</code>.</li>
+</ol>
+</details>`, `Manage passkeys for signing in at <code>/_fabric/admin</code>.`);
   return page("Owner", `<div class="top"><h1>Owner</h1>
 <form method="post" action="/_fabric/admin/sign-out"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a class="button quiet" href="/cdn-cgi/access/logout">Sign out</a>` : `<button class="quiet">Sign out</button>`}</form></div>
 ${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
@@ -183,8 +191,8 @@ ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
 };
 
-export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[]; forkInbox?: ForkInboxThread[]; legacyRpID?: string | null } = {}) => {
-  const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [], forkInbox = extra.forkInbox ?? [], legacyRpID = extra.legacyRpID ?? null;
+export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[]; forkInbox?: ForkInboxThread[]; legacyRpID?: string | null; isOwner?: boolean } = {}) => {
+  const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [], forkInbox = extra.forkInbox ?? [], legacyRpID = extra.legacyRpID ?? null, isOwner = Boolean(extra.isOwner);
   const hasNativePasskey = Boolean(me && me.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
   const claimSignedIn = claim ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>` : "";
   const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
@@ -221,7 +229,8 @@ ${thread.messages.map((message) => {
 }).join("")}
 <form class="fork-reply-form" data-conversation="${escape(thread.conversation)}"><label>Reply<textarea name="body" rows="2" required></textarea></label><div class="actions"><button class="main" type="submit">Reply</button> <span class="fork-reply-status" role="status"></span></div></form></details>`;
 }).join("") || `<p class="none">No messages on your forks yet. Visitors and agents can message a fork's owner at <code>/_fabric/forks/&lt;id&gt;/_fabric/inbox</code>.</p>`, "Messages sent to your published forks arrive here (and via your paired agents using /_fabric/mcp read_fork_inbox / reply_fork_inbox).")}
-${section("passkeys", "Passkeys", `${legacyRpID && !hasNativePasskey ? `<p id="passkey-migrate-banner" class="done">This account still uses a legacy passkey from <code>${escape(legacyRpID)}</code>. <button id="migrate-passkey" class="main" type="button">Create passkey for ${escape(host)}</button></p>` : ""}
+${section("passkeys", "Passkeys", `${legacyRpID && !hasNativePasskey ? isOwner ? `<p id="passkey-migrate-banner" class="done">You're also the site owner, and your passkey is still linked to <code>${escape(legacyRpID)}</code>. Migrate on the Owner page so your new <code>${escape(host)}</code> passkey works for both <code>/_fabric/admin</code> and <code>/_fabric/account</code>: <a class="button main" href="/_fabric/admin#passkeys">Migrate owner passkey for ${escape(host)}</a></p>` : `<p id="passkey-migrate-banner" class="done">This account still uses a legacy passkey from <code>${escape(legacyRpID)}</code>. <button id="migrate-passkey" class="main" type="button">Create passkey for ${escape(host)}</button></p>` : ""}
+${isOwner && (!legacyRpID || hasNativePasskey) ? `<p>As site owner, passkeys added at <a href="/_fabric/admin#passkeys">Owner → Passkeys</a> sign into both <code>/_fabric/admin</code> and <code>/_fabric/account</code>.</p>` : ""}
 <p id="passkey-summary">${me.passkeys.length <= 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys.length} passkeys.`}</p>
 <ul class="list" id="passkey-list" data-host="${escape(host)}" data-legacy-rpid="${escape(legacyRpID ?? "")}">${me.passkeys.map((pk, i) => {
   const effectiveRp = pk.rpId || legacyRpID || host;
@@ -243,10 +252,10 @@ ${claimSignedOut}
 ${section("privacy", "Privacy", privacy)}`, { script: "account.js" });
 };
 
-export const signInPage = (access: boolean, { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean }, legacyRpID: string | null = null) => page("Owner", access
+export const signInPage = (access: boolean, { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean }, legacyRpID: string | null = null, host = "") => page("Owner", access
   ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
   : `<h1>Owner</h1>
-${hasOwner ? `<p class="actions"><button id="sign-in" class="main">Sign in with a passkey</button>${legacyRpID ? ` <button id="sign-in-legacy" class="quiet" type="button">Sign in with passkey from ${escape(legacyRpID)}</button>` : ""}</p>${legacyRpID ? `<p>Moved from <code>${escape(legacyRpID)}</code>? Sign in with your legacy passkey, then add a native passkey under <strong>Passkeys</strong>.</p>` : ""}` : ""}
+${hasOwner ? `<p class="actions"><button id="sign-in" class="main">Sign in with a passkey</button>${legacyRpID ? ` <button id="sign-in-legacy" class="quiet" type="button">Sign in with passkey from ${escape(legacyRpID)}</button>` : ""}</p>${legacyRpID ? `<p>Moved from <code>${escape(legacyRpID)}</code>? Sign in with your legacy passkey, then add a native passkey under <strong>Passkeys</strong>.</p>` : `<p>Moved this site from another domain? Set <code>PASSKEY_HOME=&lt;old-host&gt;</code> and <code>ADDRESSES=${escape(host || "this-domain")}</code> in Cloudflare Worker settings to sign in with your existing passkey and migrate it here.</p>`}` : ""}
 ${canSetUp ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
 <label>Setup code<input name="code" type="password" required autocomplete="off"></label>
 ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" required maxlength="40" autocomplete="nickname"></label>`}

@@ -4,7 +4,7 @@ import { accountStep, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAg
 import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
 import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
-import { addAgent, listAgents, listOwnerPasskeys, ownerPasskeyStep, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
+import { addAgent, isOwnerAccount, listAgents, listOwnerPasskeys, ownerPasskeyStep, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 import type { Env, Kernel, Outcome, User } from "./store.ts";
@@ -671,7 +671,8 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const forkInbox = known ? await store.forkInbox(known.user.id) : [];
   let legacyRpID: string | null = null;
   try { legacyRpID = passkeysFor(url, env).legacyRpID; } catch {}
-  return accountPage(url.hostname, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox, legacyRpID });
+  const isOwner = known ? await isOwnerAccount(store, known.user.id) : false;
+  return accountPage(url.hostname, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox, legacyRpID, isOwner });
 }
 
 // --- /_fabric/admin ---
@@ -686,7 +687,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
   try { legacyRpID = passkeysFor(url, env).legacyRpID; } catch {}
   const who = await whoIs(request, env, store), access = signInMode(env) === "access";
   if (action === "mcp") return who ? mcp(request, who, env, store) : Response.json({ error: "This needs the owner's key" }, { status: 401 });
-  if (!who) return post ? Response.json({ error: "Sign in at /_fabric/admin" }, { status: 401 }) : signInPage(access, access ? { hasOwner: true, canSetUp: false } : await signInState(env, store), legacyRpID);
+  if (!who) return post ? Response.json({ error: "Sign in at /_fabric/admin" }, { status: 401 }) : signInPage(access, access ? { hasOwner: true, canSetUp: false } : await signInState(env, store), legacyRpID, url.hostname);
   if (who.role !== "owner") return Response.json({ error: "Agents use /_fabric/admin/mcp" }, { status: 403 });
 
   if (!post) {

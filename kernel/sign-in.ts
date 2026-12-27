@@ -48,6 +48,9 @@ export async function ownerPasskey(store: Store, credentialId: string): Promise<
   const passkey = owner?.passkeys.find(({ id }) => id === credentialId);
   return owner && passkey ? { owner: { userId: owner.userId, name: owner.name }, passkey } : null;
 }
+export async function isOwnerAccount(store: Store, accountId: string): Promise<boolean> {
+  return (await get<Owner>(store, "owner"))?.userId === accountId;
+}
 export async function usedOwnerPasskey(store: Store, credentialId: string, counter: number, rpId = ""): Promise<void> {
   const owner = await get<Owner>(store, "owner");
   const passkey = owner?.passkeys.find(({ id }) => id === credentialId);
@@ -213,7 +216,8 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
     const newKey: Passkey = { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID, at: now, lastUsed: now };
     await put(store, "owner", { ...owner, passkeys: [...owner.passkeys, newKey] });
     await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, newKey);
-    return json({ ok: true, passkey: { id: newKey.id, label: newKey.label!, rpId: newKey.rpId!, at: now, lastUsed: now } });
+    const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
+    return json({ ok: true, passkey: { id: newKey.id, label: newKey.label!, rpId: newKey.rpId!, at: now, lastUsed: now }, legacyAccountCount });
   }
   if (step === "remove") {
     const passkeyId = String(body.passkeyId ?? "");
@@ -223,7 +227,8 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
     await put(store, "owner", { ...owner, passkeys: next });
     // Mirror removal into the owner's visitor account row if another passkey remains there too.
     await store.removePasskey(owner.userId, passkeyId).catch(() => {});
-    return json({ ok: true });
+    const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
+    return json({ ok: true, legacyAccountCount });
   }
   throw new Refused(404, "Not found");
 }

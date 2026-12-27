@@ -116,6 +116,7 @@ test("the owner makes a passkey once, and signs in with it", async () => {
   assert.equal((await get("/_fabric/admin", { cookie: ownerAcct })).status, 401, "account cookie alone never grants admin");
 
   // Owner passkey also works directly on /_fabric/account sign-in.
+  assert.ok((await (await get("/_fabric/admin")).text()).includes("Moved this site from another domain?"));
   const acctOpts1 = await (await accountPost("options", {})).json();
   const acctIn1 = await accountPost("check", { id: acctOpts1.id, response: ownerKey.signed(acctOpts1.options.challenge) });
   assert.equal(acctIn1.status, 200);
@@ -909,6 +910,8 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
     const adminHtml1 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
     assert.ok(adminHtml1.includes('id="owner-passkey-list"'));
     assert.ok(adminHtml1.includes("All visitor accounts have a native passkey"));
+    assert.ok(adminHtml1.includes("Moving this site to a new domain?"));
+    assert.ok(adminHtml1.includes("PASSKEY_HOME=localhost"));
 
     const pk2 = migPasskey("localhost");
     const addOpts = await (await migPost("/_fabric/admin/passkey/new-options", { label: "Migration key" }, { cookie: adminCookie })).json();
@@ -917,6 +920,12 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
     assert.equal(addRes.ok, true);
     assert.equal(addRes.passkey.rpId, "localhost");
     assert.equal(addRes.passkey.label, "Migration key");
+    assert.equal(addRes.legacyAccountCount, 0);
+
+    // Owner's linked /_fabric/account page notes that Owner → Passkeys covers both admin and account.
+    const ownerAcctCookie = newOwnerRes.headers.getSetCookie().find((c) => c.startsWith("fabric_account=")).split(";")[0];
+    const ownerAcctHtml = await (await fetch(`${migSite}/_fabric/account`, { headers: { cookie: ownerAcctCookie } })).text();
+    assert.ok(ownerAcctHtml.includes('href="/_fabric/admin#passkeys"'));
 
     const adminHtml2 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
     assert.ok(adminHtml2.includes("Migration key"));

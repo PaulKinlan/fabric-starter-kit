@@ -9,6 +9,26 @@ const statusEl = document.querySelector("#owner-passkey-status");
 
 const host = list?.dataset.host || location.hostname;
 const legacyRpID = list?.dataset.legacyRpid || "";
+const legacyCountEl = document.querySelector("#owner-legacy-count");
+
+const updateLegacyCount = (count) => {
+  if (!legacyCountEl || typeof count !== "number") return;
+  const hostCode = document.createElement("code");
+  hostCode.textContent = host;
+  if (count === 0) {
+    legacyCountEl.replaceChildren("All visitor accounts have a native passkey for ", hostCode, ". Once you and your users have tested signing in with it, remove PASSKEY_HOME and ADDRESSES from Cloudflare Worker settings.");
+  } else {
+    const legacyCode = document.createElement("code");
+    legacyCode.textContent = legacyRpID;
+    legacyCountEl.replaceChildren(
+      `${count} ${count === 1 ? "account still only has" : "accounts still only have"} a legacy passkey from `,
+      legacyCode,
+      ". Once you and your users have native passkeys for ",
+      hostCode,
+      ", remove PASSKEY_HOME and ADDRESSES from Cloudflare Worker settings.",
+    );
+  }
+};
 
 const formatUtc = (ts) => new Date(ts).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
@@ -82,6 +102,7 @@ addBtn?.addEventListener("click", async () => {
     }
     if (labelInput) labelInput.value = "";
     if (banner) banner.hidden = true;
+    updateLegacyCount(out?.legacyAccountCount);
     if (statusEl) statusEl.textContent = `Added passkey for ${host}. You can remove legacy passkeys once you have tested signing in with this one.`;
   } catch (error) {
     if (problem) {
@@ -106,9 +127,10 @@ list?.addEventListener("click", async (event) => {
   const prev = btn.textContent;
   btn.textContent = "Removing…";
   try {
-    await step("remove", { passkeyId });
+    const out = await step("remove", { passkeyId });
     btn.closest("li")?.remove();
     syncUI();
+    updateLegacyCount(out?.legacyAccountCount);
   } catch (error) {
     btn.disabled = false;
     btn.textContent = prev;
