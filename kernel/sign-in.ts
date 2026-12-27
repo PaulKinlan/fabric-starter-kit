@@ -11,7 +11,7 @@ import { identify, isAccessConfigured } from "./access.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
 import type { Env, Kernel } from "./store.ts";
 
-export type Who = { role: "owner" | "agent"; name: string };
+export type Who = { role: "owner" | "agent"; name: string; userId?: string };
 type Store = DurableObjectStub<Kernel>;
 interface Passkey { id: string; publicKey: string; counter: number; label?: string; rpId?: string; at?: number; lastUsed?: number | null }
 export interface OwnerPasskeyInfo { id: string; label: string; rpId: string; at: number | null; lastUsed: number | null }
@@ -39,8 +39,50 @@ export async function whoIs(request: Request, env: Env, store: Store): Promise<W
   }
   const cookie = cookieOf(request);
   if (!cookie) return null;
-  const session = await get<{ name: string; until: number }>(store, `session:${await sha256(cookie)}`);
-  return session && session.until > Date.now() ? { role: "owner", name: session.name } : null;
+  const session = await get<{ name: string; userId?: string; until: number }>(store, `session:${await sha256(cookie)}`);
+  if (!session || session.until <= Date.now()) return null;
+  if (session.userId && !(await isOwnerAccount(store, session.userId))) return null;
+  return { role: "owner", name: session.name, userId: session.userId };
+}
+
+async function activeOwnerIds(store: Store): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const owner = await get<Owner>(store, "owner");
+  if (owner && owner.passkeys.length > 0) ids.add(owner.userId);
+  const adopted = (await get<string[]>(store, "owner-accounts")) ?? [];
+  for (const id of adopted) {
+    if (ids.has(id)) continue;
+    const acct = await store.accountById(id);
+    if (acct && (await store.passkeysOf(id)).length > 0) ids.add(id);
+  }
+  return ids;
+}
+export async function listOwnerAccountIds(store: Store): Promise<string[]> {
+  return [...(await activeOwnerIds(store))];
+}
+export async function adoptOwnerAccount(store: Store, accountId: string): Promise<{ status: number; body: string }> {
+  const cleanId = String(accountId ?? "").trim();
+  const acct = cleanId ? await store.accountById(cleanId) : null;
+  if (!acct) return { status: 404, body: JSON.stringify({ error: "No such account" }) };
+  if (!(await store.passkeysOf(cleanId)).length) return { status: 400, body: JSON.stringify({ error: "That account has no passkey yet" }) };
+  const active = await activeOwnerIds(store);
+  if (active.has(cleanId)) return { status: 200, body: JSON.stringify({ ok: true, name: acct.name }) };
+  if (active.size >= 20) return { status: 400, body: JSON.stringify({ error: "There can be 20 owners at most" }) };
+  const adopted = (await get<string[]>(store, "owner-accounts")) ?? [];
+  await put(store, "owner-accounts", [...new Set([...adopted, cleanId])]);
+  return { status: 200, body: JSON.stringify({ ok: true, name: acct.name }) };
+}
+export async function removeOwnerAccount(store: Store, accountId: string): Promise<{ status: number; body: string }> {
+  const cleanId = String(accountId ?? "").trim();
+  const active = await activeOwnerIds(store);
+  if (!active.has(cleanId)) return { status: 404, body: JSON.stringify({ error: "That account is not an owner" }) };
+  if (active.size <= 1) return { status: 409, body: JSON.stringify({ error: "Keep at least one owner so nobody gets locked out" }) };
+  const owner = await get<Owner>(store, "owner");
+  if (owner?.userId === cleanId) await store.takeSetting("owner");
+  const adopted = (await get<string[]>(store, "owner-accounts")) ?? [];
+  const next = adopted.filter((id) => id !== cleanId);
+  if (next.length !== adopted.length) await put(store, "owner-accounts", next);
+  return { status: 200, body: JSON.stringify({ ok: true }) };
 }
 
 export async function ownerPasskey(store: Store, credentialId: string): Promise<{ owner: { userId: string; name: string }; passkey: Passkey } | null> {
@@ -49,7 +91,7 @@ export async function ownerPasskey(store: Store, credentialId: string): Promise<
   return owner && passkey ? { owner: { userId: owner.userId, name: owner.name }, passkey } : null;
 }
 export async function isOwnerAccount(store: Store, accountId: string): Promise<boolean> {
-  return (await get<Owner>(store, "owner"))?.userId === accountId;
+  return (await activeOwnerIds(store)).has(accountId);
 }
 export async function usedOwnerPasskey(store: Store, credentialId: string, counter: number, rpId = ""): Promise<void> {
   const owner = await get<Owner>(store, "owner");
@@ -60,11 +102,21 @@ export async function usedOwnerPasskey(store: Store, credentialId: string, count
   passkey.lastUsed = Date.now();
   await put(store, "owner", owner);
 }
-export async function listOwnerPasskeys(store: Store): Promise<OwnerPasskeyInfo[]> {
+export async function listOwnerPasskeys(store: Store, userId?: string): Promise<OwnerPasskeyInfo[]> {
   const owner = await get<Owner>(store, "owner");
-  return (owner?.passkeys ?? []).map((p) => ({
+  if (owner && (!userId || owner.userId === userId)) {
+    return owner.passkeys.map((p) => ({
+      id: p.id,
+      label: p.label || "Owner passkey",
+      rpId: p.rpId || "",
+      at: p.at ?? null,
+      lastUsed: p.lastUsed ?? null,
+    }));
+  }
+  if (!userId) return [];
+  return (await store.passkeyListOf(userId)).map((p) => ({
     id: p.id,
-    label: p.label || "Owner passkey",
+    label: p.label || "Passkey",
     rpId: p.rpId || "",
     at: p.at ?? null,
     lastUsed: p.lastUsed ?? null,
@@ -72,10 +124,10 @@ export async function listOwnerPasskeys(store: Store): Promise<OwnerPasskeyInfo[
 }
 
 export async function signInState(env: Env, store: Store) {
-  const owner = await get<Owner>(store, "owner"), used = await get<string>(store, "used-code");
+  const hasOwner = (await activeOwnerIds(store)).size > 0, used = await get<string>(store, "used-code");
   const fresh = Boolean(env.SETUP_CODE && env.SETUP_CODE.length >= 12 && (await sha256(env.SETUP_CODE)) !== used);
-  const tooShort = Boolean(!owner && env.SETUP_CODE && env.SETUP_CODE.length > 0 && env.SETUP_CODE.length < 12);
-  return { hasOwner: Boolean(owner), canSetUp: fresh, tooShort };
+  const tooShort = Boolean(!hasOwner && env.SETUP_CODE && env.SETUP_CODE.length > 0 && env.SETUP_CODE.length < 12);
+  return { hasOwner, canSetUp: fresh, tooShort };
 }
 
 // Agents' keys are shown once, and only their hashes are kept.
@@ -116,7 +168,7 @@ export async function signInStep(step: string, request: Request, env: Env, store
   };
   const start = async (owner: { userId: string; name: string }) => {
     const secret = random();
-    await put(store, `session:${await sha256(secret)}`, { name: owner.name, until: Date.now() + WEEK });
+    await put(store, `session:${await sha256(secret)}`, { name: owner.name, userId: owner.userId, until: Date.now() + WEEK });
     const headers = new Headers({ "cache-control": "no-store" });
     headers.append("set-cookie", sessionCookie(secret, url, WEEK / 1000));
     headers.append("set-cookie", await startAccountSession(owner.userId, url, store));
@@ -155,53 +207,71 @@ export async function signInStep(step: string, request: Request, env: Env, store
     return Response.json({ options, id: await remember({ challenge: options.challenge, rpID: chosenRpID }) });
   }
   if (step === "check") {
-    const kept = await recall<{ challenge: string; rpID?: string }>(body.id), owner = await get<Owner>(store, "owner"), passkey = owner?.passkeys.find(({ id }) => id === body.response?.id);
-    if (!owner || !passkey) throw new Refused(403, "This site doesn't know that passkey");
+    const kept = await recall<{ challenge: string; rpID?: string }>(body.id);
+    const credId = String(body.response?.id ?? "");
     const expectedRPID = kept.rpID || at.rpID;
-    const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: passkey.id, publicKey: toBytes(passkey.publicKey), counter: passkey.counter } }).catch(() => { throw new Refused(403, "That passkey didn't check out"); });
-    if (!verified) throw new Refused(403, "That passkey didn't check out");
-    passkey.counter = authenticationInfo.newCounter;
-    if (!passkey.rpId) passkey.rpId = expectedRPID;
-    passkey.lastUsed = Date.now();
-    await put(store, "owner", owner);
-    await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, passkey);
-    return start(owner);
+    const owner = await get<Owner>(store, "owner"), passkey = owner?.passkeys.find(({ id }) => id === credId);
+    if (owner && passkey) {
+      const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: passkey.id, publicKey: toBytes(passkey.publicKey), counter: passkey.counter } }).catch(() => { throw new Refused(403, "That passkey didn't check out"); });
+      if (!verified) throw new Refused(403, "That passkey didn't check out");
+      passkey.counter = authenticationInfo.newCounter;
+      if (!passkey.rpId) passkey.rpId = expectedRPID;
+      passkey.lastUsed = Date.now();
+      await put(store, "owner", owner);
+      await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, passkey);
+      return start(owner);
+    }
+    const acctPk = credId ? await store.passkey(credId) : null;
+    if (acctPk && (await activeOwnerIds(store)).has(acctPk.account)) {
+      const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: acctPk.id, publicKey: toBytes(acctPk.publicKey), counter: acctPk.counter } }).catch(() => { throw new Refused(403, "That passkey didn't check out"); });
+      if (!verified) throw new Refused(403, "That passkey didn't check out");
+      await store.usedPasskey(acctPk.id, authenticationInfo.newCounter, expectedRPID);
+      const acct = await store.accountById(acctPk.account);
+      if (!acct) throw new Refused(403, "This site doesn't know that passkey");
+      return start({ userId: acct.id, name: acct.name });
+    }
+    throw new Refused(403, "This site doesn't know that passkey");
   }
   throw new Refused(404, "Not found");
 }
 
 // POST /_fabric/admin/passkey/<step>, authenticated owner only.
-// Lets a signed-in owner register a native passkey for the current domain (without rotating SETUP_CODE) and retire legacy ones.
-export async function ownerPasskeyStep(step: string, request: Request, env: Env, store: Store): Promise<Response> {
+// Lets a signed-in owner (primary or adopted) register a native passkey for the current domain and retire legacy ones.
+export async function ownerPasskeyStep(step: string, request: Request, env: Env, store: Store, who: Who): Promise<Response> {
   if (signInMode(env) !== "passkey") throw new Refused(404, "This site signs in with Cloudflare Access");
   const url = new URL(request.url), at = passkeysFor(url, env);
   const raw = await readBody(request, 20_000), body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
   const json = (value: unknown) => Response.json(value, { headers: { "cache-control": "no-store" } });
   const owner = await get<Owner>(store, "owner");
-  if (!owner) throw new Refused(404, "No owner passkeys registered yet");
+  const isPrimary = Boolean(owner && (!who.userId || owner.userId === who.userId));
+  const adoptedAccount = !isPrimary && who.userId ? await store.accountById(who.userId) : null;
+  if (!isPrimary && !adoptedAccount) throw new Refused(404, "No owner account found");
+  const targetUser = isPrimary ? { id: owner!.userId, name: owner!.name } : { id: adoptedAccount!.id, name: adoptedAccount!.name };
 
   if (step === "new-options") {
     const label = labelOf(body.label, request.headers.get("user-agent"));
-    const excludeCredentials = owner.passkeys
+    const existingList = isPrimary ? owner!.passkeys : await store.passkeyListOf(targetUser.id);
+    const excludeCredentials = existingList
       .filter((pk) => (pk.rpId || (at.legacyRpID ?? at.rpID)) === at.rpID)
       .map((pk) => ({ id: pk.id }));
     const options = await generateRegistrationOptions({
       rpName: url.host,
       rpID: at.rpID,
-      userName: owner.name,
-      userDisplayName: owner.name,
-      userID: new TextEncoder().encode(owner.userId),
+      userName: targetUser.name,
+      userDisplayName: targetUser.name,
+      userID: new TextEncoder().encode(targetUser.id),
       attestationType: "none",
       excludeCredentials,
       authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
     });
     const id = random();
-    await put(store, `owner-pk-challenge:${id}`, { challenge: options.challenge, rpID: at.rpID, label, until: Date.now() + MINUTES });
+    await put(store, `owner-pk-challenge:${id}`, { challenge: options.challenge, rpID: at.rpID, label, userId: targetUser.id, until: Date.now() + MINUTES });
     return json({ options, id });
   }
   if (step === "new") {
-    const kept = await take<{ challenge: string; rpID: string; label: string; until: number }>(store, `owner-pk-challenge:${String(body.id)}`);
+    const kept = await take<{ challenge: string; rpID: string; label: string; userId?: string; until: number }>(store, `owner-pk-challenge:${String(body.id)}`);
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
+    if (kept.userId && kept.userId !== targetUser.id) throw new Refused(403, "That challenge belongs to another account");
     const { verified, registrationInfo } = await verifyRegistrationResponse({
       response: body.response,
       expectedChallenge: kept.challenge,
@@ -211,22 +281,34 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
     }).catch(() => { throw new Refused(400, "That passkey didn't check out"); });
     if (!verified || !registrationInfo) throw new Refused(400, "That passkey didn't check out");
     const { credential } = registrationInfo, now = Date.now();
-    if (owner.passkeys.some((p) => p.id === credential.id)) throw new Refused(409, "That passkey is already registered");
-    if (owner.passkeys.length >= 10) throw new Refused(400, "An owner can have up to 10 passkeys");
-    const newKey: Passkey = { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID, at: now, lastUsed: now };
-    await put(store, "owner", { ...owner, passkeys: [...owner.passkeys, newKey] });
-    await store.ensureOwnerAccount({ id: owner.userId, name: owner.name }, newKey);
+    if (isPrimary) {
+      if (owner!.passkeys.some((p) => p.id === credential.id)) throw new Refused(409, "That passkey is already registered");
+      if (owner!.passkeys.length >= 10) throw new Refused(400, "An owner can have up to 10 passkeys");
+      const newKey: Passkey = { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID, at: now, lastUsed: now };
+      await put(store, "owner", { ...owner!, passkeys: [...owner!.passkeys, newKey] });
+      await store.ensureOwnerAccount(targetUser, newKey);
+      const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
+      return json({ ok: true, passkey: { id: newKey.id, label: newKey.label!, rpId: newKey.rpId!, at: now, lastUsed: now }, legacyAccountCount });
+    }
+    const saved = await store.addPasskey(targetUser, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID }, true);
+    const parsed = JSON.parse(saved.body);
+    if (saved.status >= 400) throw new Refused(saved.status, parsed.error);
     const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
-    return json({ ok: true, passkey: { id: newKey.id, label: newKey.label!, rpId: newKey.rpId!, at: now, lastUsed: now }, legacyAccountCount });
+    return json({ ...parsed, legacyAccountCount });
   }
   if (step === "remove") {
     const passkeyId = String(body.passkeyId ?? "");
-    if (owner.passkeys.length <= 1) throw new Refused(409, "Keep at least one passkey so you don't lock yourself out");
-    const next = owner.passkeys.filter((p) => p.id !== passkeyId);
-    if (next.length === owner.passkeys.length) throw new Refused(404, "No such owner passkey");
-    await put(store, "owner", { ...owner, passkeys: next });
-    // Mirror removal into the owner's visitor account row if another passkey remains there too.
-    await store.removePasskey(owner.userId, passkeyId).catch(() => {});
+    if (isPrimary) {
+      if (owner!.passkeys.length <= 1) throw new Refused(409, "Keep at least one passkey so you don't lock yourself out");
+      const next = owner!.passkeys.filter((p) => p.id !== passkeyId);
+      if (next.length === owner!.passkeys.length) throw new Refused(404, "No such owner passkey");
+      await put(store, "owner", { ...owner!, passkeys: next });
+      // Mirror removal into the owner's visitor account row if another passkey remains there too.
+      await store.removePasskey(owner!.userId, passkeyId).catch(() => {});
+    } else {
+      const removed = await store.removePasskey(targetUser.id, passkeyId);
+      if (removed.status >= 400) throw new Refused(removed.status, JSON.parse(removed.body).error);
+    }
     const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
     return json({ ok: true, legacyAccountCount });
   }

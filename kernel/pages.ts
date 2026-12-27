@@ -129,13 +129,14 @@ ${pull.status === "open" ? `<label>Answer, which everyone can read (optional)<te
 </form></details>`;
 
 export interface AdminView {
-  who: Who; access: boolean; host: string; legacyRpID: string | null; ownerPasskeys: OwnerPasskeyInfo[]; legacyAccountCount: number; done: string; pulls: (Pull & { diff: Record<string, string> })[]; forks: (Pull & { diff: Record<string, string> })[]; versions: Version[];
+  who: Who; access: boolean; host: string; legacyRpID: string | null; ownerPasskeys: OwnerPasskeyInfo[]; ownerAccountIds: string[]; legacyAccountCount: number; done: string; pulls: (Pull & { diff: Record<string, string> })[]; forks: (Pull & { diff: Record<string, string> })[]; versions: Version[];
   inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number; health: Health;
 }
 const section = (id: string, name: string, body: string, intro = "") => `<section id="${id}" class="panel"><h2>${name}</h2>${intro && `<p>${intro}</p>`}
 ${body}</section>`;
 
-export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, legacyAccountCount, done, pulls, forks, versions, inbox, agents, accounts, people, health }: AdminView) => {
+export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done, pulls, forks, versions, inbox, agents, accounts, people, health }: AdminView) => {
+  const ownerSet = new Set(ownerAccountIds);
   const open = pulls.filter(({ status }) => status === "open").length, waiting = inbox.filter((one) => one.waiting).length, wrong = health.problems.filter(({ place }) => place === "app").length;
   const hasNativeOwnerPasskey = ownerPasskeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host);
   const ownerNeedsMigration = Boolean(!access && legacyRpID && !hasNativeOwnerPasskey);
@@ -173,7 +174,15 @@ ${section("pulls", "Pull requests", pulls.map(review).join("") || `<p class="non
 ${section("health", "Health", healthSection(health), `The last 30 days. Speeds are what three out of four visits beat. <a href="/_fabric/reports">What pages report</a>`)}
 ${section("forks", "Forks", forks.map(review).join("") || `<p class="none">None yet.</p>`, "Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.")}
 ${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b>${version.id}</b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
-${section("people", "People", accounts.length ? `<details><summary>Newest accounts</summary><ul class="list">${accounts.map((account) => `<li><form method="post" action="/_fabric/admin/account-remove"><div>${escape(account.name)} <span>since ${when(account.at)}</span></div> ${button("id", account.id, "Delete with its data", "quiet")}</form></li>`).join("")}</ul></details>` : "", `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey.`)}
+${section("people", "People", accounts.length ? `<details${accounts.length <= 20 ? " open" : ""}><summary>Accounts (${accounts.length})</summary><ul class="list">${accounts.map((account) => {
+  const isAcctOwner = ownerSet.has(account.id);
+  const actions = isAcctOwner
+    ? (ownerAccountIds.length > 1
+        ? `<form method="post" action="/_fabric/admin/owner-remove">${button("id", account.id, "Remove owner", "quiet")}</form>`
+        : `<span>Owner</span>`)
+    : `<form method="post" action="/_fabric/admin/owner-add">${button("id", account.id, "Make owner")}</form> <form method="post" action="/_fabric/admin/account-remove">${button("id", account.id, "Delete with its data", "quiet")}</form>`;
+  return `<li><div><strong>${escape(account.name)}</strong>${isAcctOwner ? " <strong>(Owner)</strong>" : ""} <span><code>${escape(account.id.slice(0, 8))}</code> · since ${when(account.at)}</span></div> <div class="actions">${actions}</div></li>`;
+}).join("")}</ul></details>` : "", `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey. You can adopt an existing account as an owner here.`)}
 ${section("agents", "Your agents", access ? "" : `<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove"><div>${escape(agent.name)} <span>since ${when(agent.at)}</span></div> ${button("id", agent.id, "Take the key back", "quiet")}</form></li>`).join("")}</ul>
 <form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`, access ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>." : "An agent with a key can read, answer, close and make forks, at <code>/_fabric/admin/mcp</code>.")}
 ${ownerPasskeysSection}`, { script: access ? undefined : "admin.js" });

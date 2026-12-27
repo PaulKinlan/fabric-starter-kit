@@ -123,13 +123,8 @@ test("the owner makes a passkey once, and signs in with it", async () => {
   ownerAcct = acctIn1.headers.get("set-cookie").split(";")[0];
   assert.match(await (await get("/", { cookie: ownerAcct })).text(), /Your account, Pat/);
 
-  // Backfill path: deleting the visitor account row and signing in again at /_fabric/account re-links from sign-in:owner.
-  assert.equal((await accountPost("delete", {}, { cookie: ownerAcct })).status, 200);
-  const acctOpts2 = await (await accountPost("options", {})).json();
-  const acctIn2 = await accountPost("check", { id: acctOpts2.id, response: ownerKey.signed(acctOpts2.options.challenge) });
-  assert.equal(acctIn2.status, 200);
-  const ownerAcct2 = acctIn2.headers.get("set-cookie").split(";")[0];
-  assert.match(await (await get("/", { cookie: ownerAcct2 })).text(), /Your account, Pat/);
+  // Sole owner cannot self-delete via /_fabric/account/delete without adopting another owner first.
+  assert.equal((await accountPost("delete", {}, { cookie: ownerAcct })).status, 409);
 
   const page = await (await owner("agent", { name: "Pat's agent" })).text();
   agent = /fabric_[\w-]+/.exec(page)[0];
@@ -867,7 +862,14 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
       const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461", "hex"), Buffer.from([0x58, data.length]), data]);
       return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(clientJson("webauthn.create", challenge)), attestationObject: b64(attestation) } };
     };
-    return { id: b64(credential), created };
+    let counter = 0;
+    const signed = (challenge) => {
+      const count = Buffer.alloc(4);
+      count.writeUInt32BE(++counter, 0);
+      const data = Buffer.concat([sha(rpId), Buffer.from([0x05]), count]), client = clientJson("webauthn.get", challenge);
+      return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(client), authenticatorData: b64(data), signature: b64(sign("sha256", Buffer.concat([data, sha(client)]), privateKey)) } };
+    };
+    return { id: b64(credential), created, signed };
   };
   const migPost = (path, body, headers = {}) => fetch(migSite + path, { method: "POST", headers: { origin: migSite, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   try {
@@ -946,6 +948,41 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
     assert.ok(vHtml.includes('id="passkey-list"'));
     assert.ok(vHtml.includes("<code>localhost</code>"));
     assert.ok(!vHtml.includes('id="passkey-migrate-banner"'), "native visitor passkey needs no migration banner");
+
+    // 7. Primary owner adopts the visitor account as a site Owner.
+    const adminHtml3 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
+    const visitorIdMatch = /<strong>Visitor<\/strong>[\s\S]*?action="\/_fabric\/admin\/owner-add"[^>]*>[\s\S]*?name="id" value="([^"]+)"/.exec(adminHtml3);
+    assert.ok(visitorIdMatch, "admin #people shows Make owner button for Visitor");
+    const visitorId = visitorIdMatch[1];
+    const migForm = (path, fields, headers = {}) => fetch(migSite + path, { method: "POST", headers: { origin: migSite, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields), redirect: "manual" });
+    assert.equal((await migForm("/_fabric/admin/owner-add", { id: visitorId }, { cookie: adminCookie })).status, 303);
+
+    // Adopted owner signs into /_fabric/admin with its own passkey.
+    const adoptOpts = await (await migPost("/_fabric/admin/sign-in/options", {})).json();
+    const adoptCheck = await migPost("/_fabric/admin/sign-in/check", { id: adoptOpts.id, response: visitorPk.signed(adoptOpts.options.challenge) });
+    assert.equal(adoptCheck.status, 200);
+    const adoptedAdminCookie = adoptCheck.headers.getSetCookie().find((c) => c.startsWith("fabric_session=")).split(";")[0];
+    const adoptedAdminHtml = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adoptedAdminCookie } })).text();
+    assert.ok(adoptedAdminHtml.includes("(Owner)"));
+    assert.ok(adoptedAdminHtml.includes("Remove owner"));
+
+    // Adopted owner can add a native passkey via /_fabric/admin/passkey/*.
+    const visitorPk2 = migPasskey("localhost");
+    const vAddOpts = await (await migPost("/_fabric/admin/passkey/new-options", { label: "Adopted key" }, { cookie: adoptedAdminCookie })).json();
+    const vAddRes = await (await migPost("/_fabric/admin/passkey/new", { id: vAddOpts.id, response: visitorPk2.created(vAddOpts.options.challenge) }, { cookie: adoptedAdminCookie })).json();
+    assert.equal(vAddRes.ok, true);
+    assert.equal(vAddRes.passkey.label, "Adopted key");
+
+    // Cannot delete an account while it is still an owner (both admin and self-delete).
+    assert.equal((await migForm("/_fabric/admin/account-remove", { id: visitorId }, { cookie: adminCookie })).status, 409);
+
+    // Demoting the adopted owner immediately invalidates its /_fabric/admin session.
+    assert.equal((await migForm("/_fabric/admin/owner-remove", { id: visitorId }, { cookie: adminCookie })).status, 303);
+    assert.equal((await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adoptedAdminCookie } })).status, 401);
+
+    // Cannot remove the last remaining owner.
+    const adminHtml4 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
+    assert.ok(!adminHtml4.includes("Remove owner"), "last owner has no Remove owner button");
   } finally {
     process.kill(-proc.pid);
   }

@@ -6,7 +6,7 @@
 // - Forks never hear who someone is, because strangers wrote them.
 // - The owner's sign-in is separate, in sign-in.ts. An account here can't do what the owner can.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
-import { ownerPasskey, usedOwnerPasskey } from "./sign-in.ts";
+import { isOwnerAccount, listOwnerAccountIds, ownerPasskey, removeOwnerAccount, usedOwnerPasskey } from "./sign-in.ts";
 import { readBody, Refused, senderOf, sha256 } from "./core.ts";
 import { browserOf } from "./reports.ts";
 import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
@@ -192,7 +192,15 @@ export async function accountStep(step: string, request: Request, env: Env, stor
   if (step === "name") { await store.renameAccount(me().user.id, nameOf((await body()).name)); return json({ ok: true }); }
   if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, 2_000_000))));
   if (step === "sign-out") { if (who) await store.endSession(who.ticket); return json({ ok: true }, { "set-cookie": cookie("", url, 0) }); }
-  if (step === "delete") { unpack(await store.deleteAccount(me().user.id)); return json({ ok: true }, { "set-cookie": cookie("", url, 0) }); }
+  if (step === "delete") {
+    const userId = me().user.id;
+    if (await isOwnerAccount(store, userId)) {
+      if ((await listOwnerAccountIds(store)).length <= 1) throw new Refused(409, "You are the only site owner. Adopt another owner at /_fabric/admin before deleting this account");
+      await removeOwnerAccount(store, userId);
+    }
+    unpack(await store.deleteAccount(userId));
+    return json({ ok: true }, { "set-cookie": cookie("", url, 0) });
+  }
   throw new Refused(404, "Not found");
 }
 

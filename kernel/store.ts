@@ -707,6 +707,9 @@ export class Kernel extends DurableObject<Env> {
   }
   renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }
   accounts(): (User & { at: number })[] { return this.rows("SELECT id, name, at FROM accounts ORDER BY at DESC LIMIT 200"); }
+  accountById(id: string): (User & { at: number }) | null {
+    return this.rows<User & { at: number }>("SELECT id, name, at FROM accounts WHERE id = ?", id)[0] ?? null;
+  }
   accountCount(): number { return this.rows<{ n: number }>("SELECT count(*) AS n FROM accounts")[0].n; }
 
   // --- Visitor-paired contributor agents (cds-for-agents claim + confirm handshake) ---

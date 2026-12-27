@@ -4,7 +4,7 @@ import { accountStep, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAg
 import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
 import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
-import { addAgent, isOwnerAccount, listAgents, listOwnerPasskeys, ownerPasskeyStep, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
+import { addAgent, adoptOwnerAccount, isOwnerAccount, listAgents, listOwnerAccountIds, listOwnerPasskeys, ownerPasskeyStep, removeAgent, removeOwnerAccount, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 import type { Env, Kernel, Outcome, User } from "./store.ts";
@@ -693,12 +693,13 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
   if (!post) {
     if (action) return missing();
     const [pulls, forks] = await Promise.all((await Promise.all([store.pulls(), store.pulls("fork")])).map((some) => Promise.all(some.slice(0, 30).map(async ({ id }) => (await store.pull(id))!))));
-    const ownerPasskeys = access ? [] : await listOwnerPasskeys(store);
+    const ownerPasskeys = access ? [] : await listOwnerPasskeys(store, who.userId);
+    const ownerAccountIds = access ? [] : await listOwnerAccountIds(store);
     const legacyAccountCount = legacyRpID ? await store.legacyPasskeyAccountCount(url.hostname.toLowerCase()) : 0;
-    return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount() });
+    return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount() });
   }
   if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
-  if (action.startsWith("passkey/")) return ownerPasskeyStep(action.slice("passkey/".length), request, env, store);
+  if (action.startsWith("passkey/")) return ownerPasskeyStep(action.slice("passkey/".length), request, env, store, who);
   const text = await readBody(request, 1_000_000);
   if (action === "publish") {
     const { base, changes, note } = JSON.parse(text);
@@ -716,7 +717,11 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
       return keyPage(field("name"), key, `${url.origin}/_fabric/admin/mcp`);
     }
     case "problem-clear": return after(await store.clearProblem(field("key")), "Cleared. It comes back if it happens again");
-    case "account-remove": return after(await store.deleteAccount(field("id")), "That account and its data are gone");
+    case "owner-add": return after(await adoptOwnerAccount(store, field("id")), "Adopted that account as an owner");
+    case "owner-remove": return after(await removeOwnerAccount(store, field("id")), "Removed owner access from that account");
+    case "account-remove":
+      if (await isOwnerAccount(store, field("id"))) return after({ status: 409, body: JSON.stringify({ error: "Remove owner access from that account before deleting it" }) }, "");
+      return after(await store.deleteAccount(field("id")), "That account and its data are gone");
     case "agent-remove": await removeAgent(store, field("id")); return back("That key no longer works");
     case "sign-out": return back("", { "set-cookie": await signOut(request, store) });
     default: return missing();
