@@ -8,11 +8,12 @@ test("passkeysFor and relatedOrigins handle unset PASSKEY_HOME", () => {
   assert.equal(relatedOrigins(env), null);
   assert.deepEqual(passkeysFor(new URL("https://example.workers.dev/_fabric/account"), env), {
     rpID: "example.workers.dev",
+    legacyRpID: null,
     origin: "https://example.workers.dev",
   });
 });
 
-test("passkeysFor and relatedOrigins normalize, deduplicate, and exclude PASSKEY_HOME", () => {
+test("passkeysFor and relatedOrigins return native rpID plus legacyRpID and exclude PASSKEY_HOME", () => {
   const env = {
     PASSKEY_HOME: "https://Example.workers.dev/",
     ADDRESSES: "https://fabric.builders/, www.fabric.builders, fabric.builders, example.workers.dev",
@@ -21,11 +22,13 @@ test("passkeysFor and relatedOrigins normalize, deduplicate, and exclude PASSKEY
     origins: ["https://fabric.builders", "https://www.fabric.builders"],
   });
   assert.deepEqual(passkeysFor(new URL("https://fabric.builders/_fabric/account"), env), {
-    rpID: "example.workers.dev",
+    rpID: "fabric.builders",
+    legacyRpID: "example.workers.dev",
     origin: "https://fabric.builders",
   });
   assert.deepEqual(passkeysFor(new URL("https://example.workers.dev/_fabric/account"), env), {
     rpID: "example.workers.dev",
+    legacyRpID: null,
     origin: "https://example.workers.dev",
   });
   assert.throws(

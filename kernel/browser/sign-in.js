@@ -25,6 +25,12 @@ document.querySelector("#sign-in")?.addEventListener("click", trying(async () =>
   await step("check", { id, response: passkey.toJSON() });
 }));
 
+document.querySelector("#sign-in-legacy")?.addEventListener("click", trying(async () => {
+  const { options, id } = await step("options", { mode: "legacy" });
+  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+  await step("check", { id, response: passkey.toJSON() });
+}));
+
 document.querySelector("#set-up")?.addEventListener("submit", trying(async (event) => {
   const { code, name } = Object.fromEntries(new FormData(event.target));
   const { options, id } = await step("new-options", { code, name });

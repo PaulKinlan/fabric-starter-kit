@@ -850,3 +850,94 @@ test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs w
     process.kill(-proc.pid);
   }
 });
+
+test("passkey domain migration supports legacy ROR sign-in and native owner/visitor re-registration", async () => {
+  const migPort = 26_000 + Math.floor(Math.random() * 14_000);
+  const migSite = `http://localhost:${migPort}`;
+  const migDir = mkdtempSync(join(tmpdir(), "fabric-mig-"));
+  const proc = spawn("npx", ["wrangler", "dev", "--port", String(migPort), "--persist-to", migDir, "--var", `SETUP_CODE:${code}`, "--var", "PASSKEY_HOME:legacy.example", "--var", `ADDRESSES:localhost:${migPort}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const migPasskey = (rpId) => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
+    const clientJson = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: migSite, crossOrigin: false }));
+    const created = (challenge) => {
+      const { x, y } = publicKey.export({ format: "jwk" });
+      const cose = Buffer.concat([Buffer.from("a5010203262001215820", "hex"), Buffer.from(x, "base64url"), Buffer.from("225820", "hex"), Buffer.from(y, "base64url")]);
+      const data = Buffer.concat([sha(rpId), Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, 16]), credential, cose]);
+      const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461", "hex"), Buffer.from([0x58, data.length]), data]);
+      return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(clientJson("webauthn.create", challenge)), attestationObject: b64(attestation) } };
+    };
+    return { id: b64(credential), created };
+  };
+  const migPost = (path, body, headers = {}) => fetch(migSite + path, { method: "POST", headers: { origin: migSite, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  try {
+    let up = false;
+    for (let i = 0; i < 60; i++) {
+      if (await fetch(`${migSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.ok(up, "migration wrangler dev started");
+
+    // 1. Related Origin Requests JSON is served with expected origin.
+    const rorRes = await fetch(`${migSite}/.well-known/webauthn`);
+    assert.equal(rorRes.status, 200);
+    assert.deepEqual(await rorRes.json(), { origins: [`https://localhost:${migPort}`] });
+
+    // 2. Dual-RPID options: default is native (localhost), mode:"legacy" uses PASSKEY_HOME.
+    const adminNativeOpts = await (await migPost("/_fabric/admin/sign-in/options", {})).json();
+    assert.equal(adminNativeOpts.options.rpId, "localhost");
+    const adminLegacyOpts = await (await migPost("/_fabric/admin/sign-in/options", { mode: "legacy" })).json();
+    assert.equal(adminLegacyOpts.options.rpId, "legacy.example");
+
+    const acctNativeOpts = await (await migPost("/_fabric/account/options", {})).json();
+    assert.equal(acctNativeOpts.options.rpId, "localhost");
+    const acctLegacyOpts = await (await migPost("/_fabric/account/options", { mode: "legacy" })).json();
+    assert.equal(acctLegacyOpts.options.rpId, "legacy.example");
+
+    // 3. Initial owner registration binds natively to localhost (never PASSKEY_HOME).
+    const pk1 = migPasskey("localhost");
+    const newOwnerOpts = await (await migPost("/_fabric/admin/sign-in/new-options", { code, name: "Owner" })).json();
+    assert.equal(newOwnerOpts.options.rp.id, "localhost");
+    const newOwnerRes = await migPost("/_fabric/admin/sign-in/new", { code, id: newOwnerOpts.id, response: pk1.created(newOwnerOpts.options.challenge) });
+    assert.equal(newOwnerRes.status, 200);
+    const adminCookie = newOwnerRes.headers.getSetCookie().find((c) => c.startsWith("fabric_session=")).split(";")[0];
+
+    // 4. Signed-out pages expose legacy sign-in buttons once an owner exists.
+    assert.ok((await (await fetch(`${migSite}/_fabric/admin`)).text()).includes('id="sign-in-legacy"'));
+    assert.ok((await (await fetch(`${migSite}/_fabric/account`)).text()).includes('id="enter-legacy"'));
+
+    // 5. Authenticated owner can list passkeys, add a second native passkey without SETUP_CODE, and remove one (but never the last).
+    const adminHtml1 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
+    assert.ok(adminHtml1.includes('id="owner-passkey-list"'));
+    assert.ok(adminHtml1.includes("All visitor accounts have a native passkey"));
+
+    const pk2 = migPasskey("localhost");
+    const addOpts = await (await migPost("/_fabric/admin/passkey/new-options", { label: "Migration key" }, { cookie: adminCookie })).json();
+    assert.equal(addOpts.options.rp.id, "localhost");
+    const addRes = await (await migPost("/_fabric/admin/passkey/new", { id: addOpts.id, response: pk2.created(addOpts.options.challenge) }, { cookie: adminCookie })).json();
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.passkey.rpId, "localhost");
+    assert.equal(addRes.passkey.label, "Migration key");
+
+    const adminHtml2 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
+    assert.ok(adminHtml2.includes("Migration key"));
+    assert.ok(adminHtml2.includes("You have 2 owner passkeys."));
+
+    // Remove first passkey succeeds; removing the remaining one returns 409.
+    assert.equal((await migPost("/_fabric/admin/passkey/remove", { passkeyId: pk1.id }, { cookie: adminCookie })).status, 200);
+    assert.equal((await migPost("/_fabric/admin/passkey/remove", { passkeyId: pk2.id }, { cookie: adminCookie })).status, 409);
+
+    // 6. Visitor registration binds natively to localhost and displays rpId on /_fabric/account.
+    const visitorPk = migPasskey("localhost");
+    const vOpts = await (await migPost("/_fabric/account/new-options", { name: "Visitor" })).json();
+    assert.equal(vOpts.options.rp.id, "localhost");
+    const vRes = await migPost("/_fabric/account/new", { id: vOpts.id, response: visitorPk.created(vOpts.options.challenge) });
+    assert.equal(vRes.status, 200);
+    const vCookie = vRes.headers.get("set-cookie").split(";")[0];
+    const vHtml = await (await fetch(`${migSite}/_fabric/account`, { headers: { cookie: vCookie } })).text();
+    assert.ok(vHtml.includes('id="passkey-list"'));
+    assert.ok(vHtml.includes("<code>localhost</code>"));
+    assert.ok(!vHtml.includes('id="passkey-migrate-banner"'), "native visitor passkey needs no migration banner");
+  } finally {
+    process.kill(-proc.pid);
+  }
+});

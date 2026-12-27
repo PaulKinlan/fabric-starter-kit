@@ -25,13 +25,21 @@ const create = async (body) => {
 
 on("#make", "submit", trying((event) => create(Object.fromEntries(new FormData(event.target))), home));
 on("#enter", "click", trying(async () => {
-  const { options, id } = await send("options");
+  const { options, id } = await send("options", {});
+  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+  await send("check", { id, response: passkey.toJSON() });
+}, home));
+on("#enter-legacy", "click", trying(async () => {
+  const { options, id } = await send("options", { mode: "legacy" });
   const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
   await send("check", { id, response: passkey.toJSON() });
 }, home));
 const passkeyList = document.querySelector("#passkey-list");
 const passkeySummary = document.querySelector("#passkey-summary");
 const passkeyLabelInput = document.querySelector("#passkey-label");
+const migrateBanner = document.querySelector("#passkey-migrate-banner");
+const passkeyHost = passkeyList?.dataset.host || location.hostname;
+const passkeyLegacyRp = passkeyList?.dataset.legacyRpid || "";
 const syncPasskeyUI = () => {
   if (!passkeyList) return;
   const buttons = [...passkeyList.querySelectorAll("button[data-remove-passkey]")];
@@ -51,7 +59,12 @@ const makePasskeyItem = (pk) => {
   meta.append("ID ");
   const idEl = document.createElement("code");
   idEl.textContent = `${pk.id.slice(0, 12)}…`;
-  meta.append(idEl);
+  meta.append(idEl, " · ");
+  const rpEl = document.createElement("code");
+  const effectiveRp = pk.rpId || passkeyLegacyRp || passkeyHost;
+  rpEl.textContent = effectiveRp;
+  meta.append(rpEl);
+  if (passkeyLegacyRp && effectiveRp !== passkeyHost) meta.append(" (legacy)");
   if (pk.at) {
     meta.append(", added ");
     const added = document.createElement("time");
@@ -92,8 +105,19 @@ on("#another", "click", trying(async () => {
     passkeyList.append(makePasskeyItem(out.passkey));
     syncPasskeyUI();
   }
+  if (migrateBanner) migrateBanner.hidden = true;
   if (passkeyLabelInput) passkeyLabelInput.value = "";
   return "Added. Any listed passkey opens this account now.";
+}));
+on("#migrate-passkey", "click", trying(async () => {
+  const out = await create({ label: passkeyLabelInput?.value ?? "" });
+  if (out?.passkey && passkeyList) {
+    passkeyList.append(makePasskeyItem(out.passkey));
+    syncPasskeyUI();
+  }
+  if (migrateBanner) migrateBanner.hidden = true;
+  if (passkeyLabelInput) passkeyLabelInput.value = "";
+  return `Created a passkey for ${passkeyHost}. Once you've tested it, you can remove the legacy passkey below.`;
 }));
 on("#rename", "submit", trying((event) => send("name", Object.fromEntries(new FormData(event.target))), "/_fabric/account"));
 on("#bring", "submit", trying(async (event) => {

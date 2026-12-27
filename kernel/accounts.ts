@@ -38,14 +38,15 @@ export async function resolveVisitorAgent(request: Request, store: Store): Promi
 // Browsers ask the home which others may use its passkeys: https://www.w3.org/TR/webauthn-3/#sctn-related-origins
 const cleanHost = (raw: string) => raw.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 const listed = (env: Env) => [...new Set((env.ADDRESSES ?? "").split(",").map(cleanHost).filter(Boolean))];
-export function passkeysFor(url: URL, env: Env): { rpID: string; origin: string } {
+export function passkeysFor(url: URL, env: Env): { rpID: string; legacyRpID: string | null; origin: string } {
+  const nativeRpID = url.hostname.toLowerCase();
   const home = cleanHost(env.PASSKEY_HOME ?? "");
-  if (!home || home === url.hostname.toLowerCase()) return { rpID: url.hostname, origin: url.origin };
+  if (!home || home === nativeRpID) return { rpID: nativeRpID, legacyRpID: null, origin: url.origin };
   const allowed = listed(env);
-  if (!allowed.includes(url.host.toLowerCase()) && !allowed.includes(url.hostname.toLowerCase())) {
+  if (!allowed.includes(url.host.toLowerCase()) && !allowed.includes(nativeRpID)) {
     throw new Refused(403, `Passkeys for this site work at ${home}. To use them here too, its owner adds ${url.host} to ADDRESSES`);
   }
-  return { rpID: home, origin: url.origin };
+  return { rpID: nativeRpID, legacyRpID: home, origin: url.origin };
 }
 export const relatedOrigins = (env: Env): { origins: string[] } | null => {
   const home = cleanHost(env.PASSKEY_HOME ?? "");
@@ -102,48 +103,62 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     return kept;
   };
-  const start = async (id: string) => json({ ok: true }, { "set-cookie": await startAccountSession(id, url, store) });
+  const start = async (id: string, extra: Record<string, unknown> = {}) => json({ ok: true, ...extra }, { "set-cookie": await startAccountSession(id, url, store) });
   const wrong = () => { throw new Refused(403, "That passkey didn't check out"); };
   const unpack = <T>({ status, body }: { status: number; body: string }): T => { const value = JSON.parse(body); if (status >= 400) throw new Refused(status, value.error); return value; };
-  const body = async () => JSON.parse(await readBody(request, 20_000)) as Record<string, any>;
+  const body = async () => {
+    const raw = await readBody(request, 20_000);
+    return (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
+  };
 
   // Makes an account, or adds another passkey to the one that is signed in.
+  // Always binds new passkeys natively to the current domain (at.rpID), never to PASSKEY_HOME.
   if (step === "new-options") {
     if (!(await store.tryLimit("account", sender, 20, 2000))) throw new Refused(429, "Too many tries. Wait a day");
     const input = await body(), name = who?.user.name ?? nameOf(input.name), id = who?.user.id ?? crypto.randomUUID();
     const label = labelOf(input.label, request.headers.get("user-agent"));
-    const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userDisplayName: name, userID: new TextEncoder().encode(id), attestationType: "none", excludeCredentials: who ? (await store.passkeysOf(id)).map((id) => ({ id })) : [], authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
-    return json({ options, id: await remember({ challenge: options.challenge, name, account: id, adding: Boolean(who), label }) });
+    const excludeCredentials = who
+      ? (await store.passkeyListOf(id))
+          .filter((pk) => (pk.rpId || (at.legacyRpID ?? at.rpID)) === at.rpID)
+          .map((pk) => ({ id: pk.id }))
+      : [];
+    const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userDisplayName: name, userID: new TextEncoder().encode(id), attestationType: "none", excludeCredentials, authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
+    return json({ options, id: await remember({ challenge: options.challenge, rpID: at.rpID, name, account: id, adding: Boolean(who), label }) });
   }
   if (step === "new") {
-    const { id, response } = await body(), kept = await recall<{ challenge: string; name: string; account: string; adding: boolean; label?: string }>(id);
+    const { id, response } = await body(), kept = await recall<{ challenge: string; rpID?: string; name: string; account: string; adding: boolean; label?: string }>(id);
     if (kept.adding && who?.user.id !== kept.account) throw new Refused(401, "Sign in first");
-    const { verified, registrationInfo } = await verifyRegistrationResponse({ response: response as RegistrationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID: at.rpID, requireUserVerification: false }).catch(wrong);
+    const expectedRPID = kept.rpID || at.rpID;
+    const { verified, registrationInfo } = await verifyRegistrationResponse({ response: response as RegistrationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false }).catch(wrong);
     if (!verified || !registrationInfo) return wrong();
     const { credential } = registrationInfo;
-    const saved = unpack<{ ok: true; passkey: { id: string; label: string; at: number; lastUsed: number | null } }>(await store.addPasskey({ id: kept.account, name: kept.name }, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label ?? labelOf("", request.headers.get("user-agent")) }, kept.adding));
-    return kept.adding ? json(saved) : start(kept.account);
+    const saved = unpack<{ ok: true; passkey: { id: string; label: string; rpId: string; at: number; lastUsed: number | null } }>(await store.addPasskey({ id: kept.account, name: kept.name }, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label ?? labelOf("", request.headers.get("user-agent")), rpId: expectedRPID }, kept.adding));
+    return kept.adding ? json(saved) : start(kept.account, { rpId: expectedRPID });
   }
   if (step === "options") {
-    const options = await generateAuthenticationOptions({ rpID: at.rpID, allowCredentials: [], userVerification: "preferred" });
-    return json({ options, id: await remember({ challenge: options.challenge }) });
+    const input = await body();
+    const chosenRpID = input.mode === "legacy" && at.legacyRpID ? at.legacyRpID : at.rpID;
+    const options = await generateAuthenticationOptions({ rpID: chosenRpID, allowCredentials: [], userVerification: "preferred" });
+    return json({ options, id: await remember({ challenge: options.challenge, rpID: chosenRpID }) });
   }
   if (step === "check") {
     if (!(await store.tryLimit("account-check", sender, 100, 20_000))) throw new Refused(429, "Too many tries. Wait a day");
-    const { id, response } = await body(), kept = await recall<{ challenge: string }>(id), credId = String(response?.id);
+    const { id, response } = await body(), kept = await recall<{ challenge: string; rpID?: string }>(id), credId = String(response?.id);
+    const expectedRPID = kept.rpID || at.rpID;
     const passkey = await store.passkey(credId), fromOwner = await ownerPasskey(store, credId);
     if (!passkey && !fromOwner) throw new Refused(403, "No account here has that passkey");
     const key = passkey ?? fromOwner!.passkey;
-    const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: response as AuthenticationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID: at.rpID, requireUserVerification: false, credential: { id: key.id, publicKey: toBytes(key.publicKey), counter: key.counter } }).catch(wrong);
+    const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: response as AuthenticationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: key.id, publicKey: toBytes(key.publicKey), counter: key.counter } }).catch(wrong);
     if (!verified) return wrong();
+    const extra = { rpId: expectedRPID, needsMigration: Boolean(at.legacyRpID && expectedRPID === at.legacyRpID) };
     if (passkey) {
-      await store.usedPasskey(passkey.id, authenticationInfo.newCounter);
-      if (fromOwner) await usedOwnerPasskey(store, passkey.id, authenticationInfo.newCounter);
-      return start(passkey.account);
+      await store.usedPasskey(passkey.id, authenticationInfo.newCounter, expectedRPID);
+      if (fromOwner) await usedOwnerPasskey(store, passkey.id, authenticationInfo.newCounter, expectedRPID);
+      return start(passkey.account, extra);
     }
-    await usedOwnerPasskey(store, fromOwner!.passkey.id, authenticationInfo.newCounter);
-    await store.ensureOwnerAccount({ id: fromOwner!.owner.userId, name: fromOwner!.owner.name }, { ...fromOwner!.passkey, counter: authenticationInfo.newCounter });
-    return start(fromOwner!.owner.userId);
+    await usedOwnerPasskey(store, fromOwner!.passkey.id, authenticationInfo.newCounter, expectedRPID);
+    await store.ensureOwnerAccount({ id: fromOwner!.owner.userId, name: fromOwner!.owner.name }, { ...fromOwner!.passkey, counter: authenticationInfo.newCounter, rpId: fromOwner!.passkey.rpId || expectedRPID });
+    return start(fromOwner!.owner.userId, extra);
   }
   if (step === "claim-code") {
     const account = me().user;
@@ -186,7 +201,7 @@ const nameOf = (value: unknown) => {
   if (!name) throw new Refused(400, "Choose a name");
   return name;
 };
-const labelOf = (value: unknown, ua: string | null) => {
+export const labelOf = (value: unknown, ua: string | null) => {
   const label = String(value ?? "").replace(/[\p{C}]/gu, "").trim().slice(0, 48);
   return label || browserOf(ua) || "Passkey";
 };

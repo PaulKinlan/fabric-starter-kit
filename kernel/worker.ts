@@ -1,10 +1,10 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
-import { accountStep, parseScopes, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
+import { accountStep, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
 import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
-import { addAgent, listAgents, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
+import { addAgent, listAgents, listOwnerPasskeys, ownerPasskeyStep, removeAgent, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
 import type { Env, Kernel, Outcome, User } from "./store.ts";
@@ -669,7 +669,9 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const pendingClaim = claimId ? await store.getVisitorAgentClaim(claimId) : null;
   const pairedAgents = known ? await store.listVisitorAgents(known.user.id) : [];
   const forkInbox = known ? await store.forkInbox(known.user.id) : [];
-  return accountPage(url.host, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox });
+  let legacyRpID: string | null = null;
+  try { legacyRpID = passkeysFor(url, env).legacyRpID; } catch {}
+  return accountPage(url.hostname, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox, legacyRpID });
 }
 
 // --- /_fabric/admin ---
@@ -680,17 +682,22 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
   if ((post && origin !== null && origin !== url.origin) || (request.method !== "GET" && !post)) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
   if (post && action.startsWith("sign-in/")) return signInStep(action.slice("sign-in/".length), request, env, store);
 
+  let legacyRpID: string | null = null;
+  try { legacyRpID = passkeysFor(url, env).legacyRpID; } catch {}
   const who = await whoIs(request, env, store), access = signInMode(env) === "access";
   if (action === "mcp") return who ? mcp(request, who, env, store) : Response.json({ error: "This needs the owner's key" }, { status: 401 });
-  if (!who) return post ? Response.json({ error: "Sign in at /_fabric/admin" }, { status: 401 }) : signInPage(access, access ? { hasOwner: true, canSetUp: false } : await signInState(env, store));
+  if (!who) return post ? Response.json({ error: "Sign in at /_fabric/admin" }, { status: 401 }) : signInPage(access, access ? { hasOwner: true, canSetUp: false } : await signInState(env, store), legacyRpID);
   if (who.role !== "owner") return Response.json({ error: "Agents use /_fabric/admin/mcp" }, { status: 403 });
 
   if (!post) {
     if (action) return missing();
     const [pulls, forks] = await Promise.all((await Promise.all([store.pulls(), store.pulls("fork")])).map((some) => Promise.all(some.slice(0, 30).map(async ({ id }) => (await store.pull(id))!))));
-    return adminPage({ who, access, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount() });
+    const ownerPasskeys = access ? [] : await listOwnerPasskeys(store);
+    const legacyAccountCount = legacyRpID ? await store.legacyPasskeyAccountCount(url.hostname.toLowerCase()) : 0;
+    return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount() });
   }
   if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
+  if (action.startsWith("passkey/")) return ownerPasskeyStep(action.slice("passkey/".length), request, env, store);
   const text = await readBody(request, 1_000_000);
   if (action === "publish") {
     const { base, changes, note } = JSON.parse(text);

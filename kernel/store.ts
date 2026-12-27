@@ -20,8 +20,8 @@ export interface Env {
 }
 
 export interface User { id: string; name: string }
-export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number }
-export interface AccountPasskeyInfo { id: string; label: string; at: number | null; lastUsed: number | null }
+export interface AccountPasskey { id: string; account: string; publicKey: string; counter: number; rpId: string }
+export interface AccountPasskeyInfo { id: string; label: string; rpId: string; at: number | null; lastUsed: number | null }
 
 export interface Actor { accountId: string; accountName: string; agentName?: string | null }
 export interface Version { id: number; note: string; by: string; at: number; commit_id: string }
@@ -61,7 +61,7 @@ const schema = `
     account_id TEXT, agent_name TEXT, verified INTEGER NOT NULL DEFAULT 0, fork_id TEXT, is_reply INTEGER);
   CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation, id);
   CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', at INTEGER, last_used INTEGER);
+  CREATE TABLE IF NOT EXISTS account_passkeys (id TEXT PRIMARY KEY, account TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', at INTEGER, last_used INTEGER, rp_id TEXT NOT NULL DEFAULT '');
   CREATE TABLE IF NOT EXISTS sessions (ticket TEXT PRIMARY KEY, account TEXT NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agent_claims (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, account TEXT, requested_account TEXT, code_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', at INTEGER NOT NULL, until INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, last_action TEXT, last_action_at INTEGER, revoked INTEGER);
@@ -166,6 +166,7 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("account_passkeys", "label", "TEXT NOT NULL DEFAULT ''");
       ensureCol("account_passkeys", "at", "INTEGER");
       ensureCol("account_passkeys", "last_used", "INTEGER");
+      ensureCol("account_passkeys", "rp_id", "TEXT NOT NULL DEFAULT ''");
       for (const row of this.rows<{ id: number }>("SELECT id FROM pulls WHERE public_id IS NULL OR public_id = ''")) {
         this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
       }
@@ -657,22 +658,24 @@ export class Kernel extends DurableObject<Env> {
     this.rows("INSERT INTO sessions VALUES (?, ?, ?)", ticket, account, until);
   }
   endSession(ticket: string) { this.rows("DELETE FROM sessions WHERE ticket = ?", ticket); }
-  passkey(id: string): AccountPasskey | null { return this.rows<AccountPasskey>("SELECT id, account, public_key AS publicKey, counter FROM account_passkeys WHERE id = ?", id)[0] ?? null; }
+  passkey(id: string): AccountPasskey | null { return this.rows<AccountPasskey>("SELECT id, account, public_key AS publicKey, counter, rp_id AS rpId FROM account_passkeys WHERE id = ?", id)[0] ?? null; }
   passkeysOf(account: string): string[] { return this.rows<{ id: string }>("SELECT id FROM account_passkeys WHERE account = ?", account).map(({ id }) => id); }
   passkeyListOf(account: string): AccountPasskeyInfo[] {
-    return this.rows<AccountPasskeyInfo>("SELECT id, label, at, last_used AS lastUsed FROM account_passkeys WHERE account = ? ORDER BY COALESCE(at, 0) ASC, rowid ASC", account);
+    return this.rows<AccountPasskeyInfo>("SELECT id, label, rp_id AS rpId, at, last_used AS lastUsed FROM account_passkeys WHERE account = ? ORDER BY COALESCE(at, 0) ASC, rowid ASC", account);
   }
-  usedPasskey(id: string, counter: number) { this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", counter, Date.now(), id); }
-  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number; label?: string }, adding: boolean): Promise<Outcome> {
+  usedPasskey(id: string, counter: number, rpId = "") {
+    this.rows("UPDATE account_passkeys SET counter = ?, last_used = ?, rp_id = CASE WHEN rp_id = '' AND ? != '' THEN ? ELSE rp_id END WHERE id = ?", counter, Date.now(), rpId, rpId, id);
+  }
+  addPasskey(user: User, passkey: { id: string; publicKey: string; counter: number; label?: string; rpId?: string }, adding: boolean): Promise<Outcome> {
     return outcome(async () => {
       if (this.passkey(passkey.id)) throw new Refused(409, "That passkey is in use already");
       const there = this.rows("SELECT 1 FROM accounts WHERE id = ?", user.id).length > 0;
       if (adding !== there) throw new Refused(409, adding ? "That account is gone" : "That account exists already");
       if (this.passkeysOf(user.id).length >= 10) throw new Refused(409, "An account can have up to 10 passkeys");
-      const now = Date.now(), label = passkey.label ?? "";
+      const now = Date.now(), label = passkey.label ?? "", rpId = passkey.rpId ?? "";
       if (!adding) this.rows("INSERT INTO accounts VALUES (?, ?, ?)", user.id, user.name, now);
-      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, NULL)", passkey.id, user.id, passkey.publicKey, passkey.counter, label, now);
-      return { ok: true, passkey: { id: passkey.id, label, at: now, lastUsed: null } };
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used, rp_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter, label, now, rpId);
+      return { ok: true, passkey: { id: passkey.id, label, rpId, at: now, lastUsed: null } };
     });
   }
   removePasskey(accountId: string, passkeyId: string): Promise<Outcome> {
@@ -683,15 +686,24 @@ export class Kernel extends DurableObject<Env> {
       return { ok: true };
     });
   }
-  ensureOwnerAccount(user: User, passkey: { id: string; publicKey: string; counter: number }) {
-    const now = Date.now();
+  ensureOwnerAccount(user: User, passkey: { id: string; publicKey: string; counter: number; label?: string; rpId?: string }) {
+    const now = Date.now(), rpId = passkey.rpId ?? "";
     this.rows("INSERT OR IGNORE INTO accounts (id, name, at) VALUES (?, ?, ?)", user.id, user.name, now);
     const existing = this.passkey(passkey.id);
     if (!existing) {
-      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used) VALUES (?, ?, ?, ?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter, "Owner passkey", now, now);
-    } else if (existing.account === user.id && passkey.counter > existing.counter) {
-      this.rows("UPDATE account_passkeys SET counter = ?, last_used = ? WHERE id = ?", passkey.counter, now, passkey.id);
+      this.rows("INSERT INTO account_passkeys (id, account, public_key, counter, label, at, last_used, rp_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", passkey.id, user.id, passkey.publicKey, passkey.counter, passkey.label || "Owner passkey", now, now, rpId);
+    } else if (existing.account === user.id) {
+      this.rows(
+        "UPDATE account_passkeys SET counter = max(counter, ?), last_used = ?, rp_id = CASE WHEN rp_id = '' AND ? != '' THEN ? ELSE rp_id END WHERE id = ?",
+        passkey.counter, now, rpId, rpId, passkey.id,
+      );
     }
+  }
+  legacyPasskeyAccountCount(nativeRpId: string): number {
+    return this.rows<{ n: number }>(
+      "SELECT count(DISTINCT account) AS n FROM account_passkeys WHERE account NOT IN (SELECT account FROM account_passkeys WHERE rp_id = ?)",
+      nativeRpId,
+    )[0]?.n ?? 0;
   }
   renameAccount(id: string, name: string) { this.rows("UPDATE accounts SET name = ? WHERE id = ?", name, id); }
   accounts(): (User & { at: number })[] { return this.rows("SELECT id, name, at FROM accounts ORDER BY at DESC LIMIT 200"); }
