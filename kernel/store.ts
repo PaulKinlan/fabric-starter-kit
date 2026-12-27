@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
-import { SOURCE } from "./source.ts";
+import { SOURCE, STARTER_APP_HASH } from "./source.ts";
 
 export interface Env {
   KERNEL: DurableObjectNamespace<Kernel>;
@@ -192,6 +192,10 @@ export class Kernel extends DurableObject<Env> {
 
   private liveOrNone() { return this.rows<Version>("SELECT id, note, by, at, commit_id FROM versions ORDER BY id DESC LIMIT 1")[0]; }
   live(): Version { return this.liveOrNone(); }
+  async isStockStarterApp(): Promise<boolean> {
+    const live = this.liveOrNone();
+    return Boolean(live && (await codeOf(this.filesOf(live.id))) === STARTER_APP_HASH);
+  }
   versions(): Version[] { return this.rows("SELECT id, note, by, at, commit_id FROM versions ORDER BY id DESC LIMIT 200"); }
 
   private filesOf(id: number): Files {

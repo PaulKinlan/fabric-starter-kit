@@ -1,5 +1,6 @@
 // Writes kernel/source.ts: every file of this repository, as text. A deployed Worker can't read its repository, and a Fabric site
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
@@ -33,7 +34,14 @@ if (process.env.FORK_URL) {
     source[key] = val;
   }
 }
-const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const SOURCE: Record<string, string> = ${JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`;
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const starterEntries = readdirSync("app", { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .map((entry) => `${entry.parentPath}/${entry.name}`)
+  .sort()
+  .map((path) => [path, sha256(readFileSync(path, "utf8"))]);
+const starterAppHash = sha256(JSON.stringify(starterEntries));
+const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const STARTER_APP_HASH = ${JSON.stringify(starterAppHash)};\nexport const SOURCE: Record<string, string> = ${JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`;
 let before = "";
 try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}
 if (before !== made) writeFileSync("kernel/source.ts", made); // Writing it anyway would restart `wrangler dev` forever.

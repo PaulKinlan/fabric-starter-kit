@@ -484,21 +484,41 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const signedFront = await (await get("/", { cookie: account })).text();
   if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
   if (isBlank) assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
-  if (isBlank) assert.ok(signedFront.includes('href="/_fabric/account#prompt"'), "front page links to the account page for a pairing code");
+  if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
 
-  // Code in the app has the ticket of whoever is signed in. It must not get a pairing code with it, or it could make itself a key.
+  // Exact unmodified stock starter app may mint claim codes inline via fabric-ticket (never cookie alone or foreign origin).
   const pageTicket = await form(account);
   assert.ok(pageTicket);
-  assert.notEqual((await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } })).status, 204);
-  for (const origin of ["null", "https://evil.example"]) {
-    const refused = await post("/_fabric/account/claim-code", "{}", { origin, cookie: account, "fabric-ticket": pageTicket, "content-type": "application/json" });
-    assert.equal(refused.status, 403);
-    assert.doesNotMatch(await refused.text(), /FSK-/);
+  if (isBlank) {
+    const preflightClaim = await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } });
+    assert.equal(preflightClaim.status, 204);
+    assert.equal(preflightClaim.headers.get("access-control-allow-origin"), "null");
+    assert.equal((await post("/_fabric/account/claim-code", "{}", { origin: "null", cookie: account, "content-type": "application/json" })).status, 401);
+    assert.equal((await post("/_fabric/account/claim-code", "{}", { origin: "https://evil.example", cookie: account, "content-type": "application/json" })).status, 403);
+    const inlineMintRes = await post("/_fabric/account/claim-code", "{}", { origin: "null", "fabric-ticket": pageTicket, "content-type": "application/json" });
+    assert.equal(inlineMintRes.status, 200);
+    assert.equal(inlineMintRes.headers.get("access-control-allow-origin"), "null");
+    const inlineMinted = await inlineMintRes.json();
+    assert.match(inlineMinted.claimCode, /^FSK-[0-9A-F]{16}$/);
+    const inlineClaimRes = await post("/_fabric/agents/claim", JSON.stringify({ claimCode: inlineMinted.claimCode, name: "inline-agent" }), { "content-type": "application/json" });
+    assert.equal(inlineClaimRes.status, 200);
+    const inlineClaimed = await inlineClaimRes.json();
+    assert.equal((await accountPost("agent-revoke", { agentId: inlineClaimed.agentId }, { cookie: account })).status, 200);
   }
 
   await owner("undo", { id: await live() });
+
+  // Custom/merged app code (here examples/garden) must NOT be allowed to mint pairing codes with fabric-ticket.
+  const customTicket = await form(account);
+  assert.ok(customTicket);
+  assert.notEqual((await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } })).status, 204);
+  for (const origin of ["null", "https://evil.example"]) {
+    const refused = await post("/_fabric/account/claim-code", "{}", { origin, cookie: account, "fabric-ticket": customTicket, "content-type": "application/json" });
+    assert.equal(refused.status, 403);
+    assert.doesNotMatch(await refused.text(), /FSK-/);
+  }
 
   // Agent redeems claim code once -> receives fsk_agent_ bearer token.
   const claimRes = await post("/_fabric/agents/claim", JSON.stringify({ claimCode: minted.claimCode, name: "one-shot-agent" }), { "content-type": "application/json" });

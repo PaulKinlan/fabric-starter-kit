@@ -4,13 +4,19 @@ const mainEl = document.querySelector("main"), siteOrigin = mainEl?.dataset.site
 const links = document.querySelectorAll("[data-words]");
 // Puts the words into each link, under the name that site reads them from. None but Claude Code documents it, and Gemini has no such name.
 // Some send the words as they open, so with nothing typed yet they have to make sense without an ending.
+let activeClaim = null;
+const promptTemplate = () => (activeClaim
+  ? `Read ${siteOrigin}/_fabric first (use curl/HTTP for POST and Bearer requests, not a read-only browser tool; if you cannot POST, output a JSON bundle for ${siteOrigin}/_fabric/try#import). My account is ${activeClaim.accountName} (user id ${activeClaim.accountId}) and my one-time claim code is ${activeClaim.claimCode} — POST {"claimCode": "${activeClaim.claimCode}", "name": "<your-agent-name>"} to ${siteOrigin}/_fabric/agents/claim to get a Bearer token. Then build me …`
+  : start);
 const currentSent = () => {
   const wish = want.value.trim();
-  return wish ? start.replace("…", () => wish) : start.replace("build me …", "ask me what I want to build.");
+  const base = promptTemplate();
+  return wish ? base.replace("…", () => wish) : base.replace("build me …", "ask me what I want to build.");
 };
 const fill = () => {
   const wish = want.value.trim();
-  words.value = wish ? start.replace("…", () => wish) : start;
+  const base = promptTemplate();
+  words.value = wish ? base.replace("…", () => wish) : base;
   const sent = currentSent();
   for (const link of links) if (link.dataset.words) link.search = new URLSearchParams({ [link.dataset.words]: sent }).toString().replaceAll("+", "%20");
 };
@@ -47,6 +53,31 @@ const syncWantSize = () => {
 want.addEventListener("input", () => { syncWantSize(); fill(); said.textContent = ""; weave(want.value.trim()); });
 syncWantSize();
 fill();
+
+const mintClaimBtn = document.querySelector("#mint-claim");
+const claimStatusEl = document.querySelector("#claim-status");
+mintClaimBtn?.addEventListener("click", async () => {
+  mintClaimBtn.disabled = true;
+  if (claimStatusEl) claimStatusEl.textContent = "Generating claim code…";
+  try {
+    const res = await fetch("/_fabric/account/claim-code", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    activeClaim = { claimCode: out.claimCode, accountId: out.accountId, accountName: out.accountName };
+    fill();
+    if (claimStatusEl) claimStatusEl.textContent = `Code ${out.claimCode} added to prompt (single-use, 15 min).`;
+    mintClaimBtn.textContent = "Regenerate claim code";
+    markWaitingForAgent();
+  } catch (err) {
+    if (claimStatusEl) claimStatusEl.textContent = err?.message || "Could not generate claim code.";
+  } finally {
+    mintClaimBtn.disabled = false;
+  }
+});
 
 // Real-time Web Speech API voice input. Uses direct recognition when not sandboxed; opens /_fabric/voice popup when sandboxed.
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
