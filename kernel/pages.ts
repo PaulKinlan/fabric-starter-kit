@@ -184,7 +184,7 @@ ${section("people", "People", accounts.length ? `<details${accounts.length <= 20
   return `<li><div><strong>${escape(account.name)}</strong>${isAcctOwner ? " <strong>(Owner)</strong>" : ""} <span><code>${escape(account.id.slice(0, 8))}</code> · since ${when(account.at)}</span></div> <div class="actions">${actions}</div></li>`;
 }).join("")}</ul></details>` : "", `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey. You can adopt an existing account as an owner here.`)}
 ${section("agents", "Your agents", access ? "" : `<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove"><div>${escape(agent.name)} <span>since ${when(agent.at)}</span></div> ${button("id", agent.id, "Take the key back", "quiet")}</form></li>`).join("")}</ul>
-<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`, access ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>." : "An agent with a key can read, answer, close and make forks, at <code>/_fabric/admin/mcp</code>.")}
+<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`, access ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>." : `Site-owner MCP keys for triaging this site's inbox, PRs, health, and live app at <code>/_fabric/admin/mcp</code>. (Separate from contributor &amp; fork-owner keys on <a href="/_fabric/account#agents">Your account</a>.)`)}
 ${ownerPasskeysSection}`, { script: access ? undefined : "admin.js" });
 };
 
@@ -227,7 +227,7 @@ ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your 
 </div>`, "Skips the extra approval round-trip by giving each agent a single-use pairing code. You can pair up to 20 agents at once.")}
 ${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
-<div id="agent-created" role="status"></div>`, "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp). They cannot act as the site owner.")}
+<div id="agent-created" role="status"></div>`, "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp, including fork inboxes). Separate from site-owner keys on /_fabric/admin.")}
 ${section("fork-inbox", "Fork inbox", forkInbox.map((thread) => {
   const firstLine = thread.messages[0]?.body.trim().split("\n")[0].slice(0, 60) ?? "Message";
   const more = (thread.messages[0]?.body.trim().length ?? 0) > 60 ? "…" : "";
