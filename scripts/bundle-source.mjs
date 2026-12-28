@@ -1,14 +1,26 @@
 // Writes kernel/source.ts: every file of this repository, as text. A deployed Worker can't read its repository, and a Fabric site
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { stripJsonc } from "./jsonc.mjs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
-const folders = ["app", "examples", "kernel", "scripts", "skills", "tests"];
-const files = [".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"];
-for (const folder of folders)
-  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
-    if (entry.isFile()) files.push(`${entry.parentPath}/${entry.name}`);
+// What to publish is the one list in wrangler.jsonc: build.watch_dir. Wrangler watches it during `npm run dev` and reruns
+// this script when anything under it changes, and the same list here says what to embed, so the two can't drift.
+const watch = JSON.parse(stripJsonc(readFileSync("wrangler.jsonc", "utf8"))).build?.watch_dir;
+if (!Array.isArray(watch) || watch.length === 0) throw new Error("wrangler.jsonc has no build.watch_dir. It is the list of what this site publishes.");
+const files = [];
+for (const entry of watch) {
+  if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Error(`watch_dir entry ${entry} isn't a relative path inside this repository.`);
+  let stats;
+  try { stats = statSync(entry); } catch {
+    throw new Error(`watch_dir lists ${entry}, but there is no such file or folder to publish.`);
+  }
+  if (stats.isDirectory()) {
+    for (const found of readdirSync(entry, { recursive: true, withFileTypes: true }))
+      if (found.isFile()) files.push(`${found.parentPath}/${found.name}`);
+  } else files.push(entry);
+}
 
 const source = {};
 for (const path of files.filter((path) => path !== "kernel/source.ts").sort()) {
