@@ -46,7 +46,7 @@ The site that comes out has this file, its own `/_fabric` and its own forks. So 
 
 They are what lets the same code run live, in a hosted fork and in a browser.
 
-- `app/index.js` has a default export, `{ fetch(request, { store, user, mine }), share({ store }), seed(data, { store }) }`, and with accounts also `about({ store, user, mine })` and `forget({ store, user, mine })`.
+- `app/index.js` has a default export, `{ fetch(request, { store, user, mine, tell }), share({ store }), seed(data, { store }) }`, and with accounts also `about({ store, user, mine })` and `forget({ store, user, mine })`.
 - `store` has `get(key)`, `put(key, value)`, `delete(key)` and `list(prefix)`, all async. `list` gives `[key, value]` pairs in the order of their keys. There is no other storage, network, secret or Node module.
 - `share()` returns what a copy may have, as JSON. **It is public.** `seed()` puts that into an empty copy. Leave out anything a visitor didn't mean to publish.
 - `user` is `{ id, name }` for someone who is signed in, and otherwise `null`. Link to `/_fabric/account` for them to sign in. A name is whatever they typed, so escape it, and tell people apart by `id`.
@@ -59,7 +59,13 @@ They are what lets the same code run live, in a hosted fork and in a browser.
 - Pages are sandboxed, so there are no cookies, no `localStorage` and no service worker. Keep state in `store`.
 - **Everything has a limit.** 100 ms of processor time for each request to the live app and 50 ms in a hosted fork, so read only the keys you need. 500 KB for a file, 1 MB for everything you send at once, and 100 files. In `mine`, 100 KB for an entry and 1000 entries for a person. Limit what people can add to `store` yourself, and shorten what they type.
 - **Keep one entry for each thing,** such as `dish:<time>-<random>`, and not one long list that everyone writes to. Two people who save at once would lose one of the changes.
-- **To show what others do without a reload, ask again.** Give the app an address that answers with JSON, and `fetch()` it every few seconds while `document.visibilityState` is `visible`. There are no WebSockets and no timers on the server.
+- **To show what others do as it happens,** tell the pages that are open. In `fetch`, `tell("plants", { at: 3 })` sends that to every page of this copy of the app that called `fabric.listen("plants", heard, opened)`. The kernel puts `fabric` in every page, and keeps the connection open. It works the same in all three places a fork can run.
+  - `heard(data)` gets what was told. `opened()` is called each time the connection opens. Ask for the current state there, since a page misses what was told while it was away. `listen` gives back a function that stops it.
+  - **Anyone who knows a topic's name can listen, and gets everything told to it.** So never tell what isn't for everyone, or say only that something changed, and let the page ask. That request says who is asking, and the app decides what they get.
+  - What was told goes out after the app has answered, and not when it failed. Nothing is kept, so put it in `store` as well.
+  - Pages can't send anything this way. They use a form or `fetch()`.
+  - A topic is up to 64 letters, digits and `. : _ -`, and a page can listen to 8. A message is up to 2 KB, and a request can tell 10. 100 pages of one network can listen at once, and 2000 of all. The next ones try again by themselves, and until then see changes when they reload.
+  - There are no timers on the server.
 - **Files are text.** For pictures use SVG, emoji or a `data:` address. In a fork nothing loads from other sites, so don't use fonts, scripts or pictures from elsewhere.
 - Data outlives code. A new version has to read what the old one wrote. Undo brings back code, not data.
 
@@ -89,6 +95,7 @@ Anything that a visitor can read also has `Access-Control-Allow-Origin: *`. An a
 - **Every site needs an owner page that shows the inbox and the pull requests.** Without one, messages arrive and nobody reads them. Here it is `/_fabric/admin`.
 - **Per-fork inboxes keep fork conversations with the fork's owner.** Messages sent to `/_fabric/forks/<id>/_fabric/inbox` appear under `/_fabric/account#fork-inbox` for the fork owner and via contributor MCP (`read_fork_inbox`, `reply_fork_inbox`, and `send_inbox_message` with `forkId`), instead of cluttering `/_fabric/admin`.
 - **Two ways to sign in.** With `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` set, Cloudflare Access does it, and one sign-in serves many sites. Protect the path `_fabric/admin`. Without them, the owner makes a passkey with a `SETUP_CODE` that works once. `npm run claim -- https://<site>/` makes the code and prints a link to give to the person. Never let the first visitor become the owner: someone else can be first.
+- **The owner hears about what is new without opening the page,** if they ask for it there, under Notices: new messages, pull requests, and problems seen for the first time in the app or the kernel. It goes to up to five webhooks (Slack, Discord, Google Chat, or JSON to any other address), or into a feed at a private address. A notice says how many and where, and never what a stranger wrote, because it may land where many people or an agent read. What comes together goes together, at most once in five minutes. A webhook that fails is tried ten times, less and less often, and the owner page says so. Only the owner can set this, not their agents.
 - Show who is signed in, and record who did what. Store a name and a role, never an email address, because history is public.
 - The owner page belongs to the kernel, so a broken app can't hide it.
 
@@ -101,7 +108,7 @@ Anyone can make an account at `/_fabric/account`, with a name and a passkey. The
 - **The app never gets the session.** It hears an id and a name. The id is random and made for this site, so sites can't compare who their people are.
 - **The app's pages are sandboxed, so browsers leave the cookie out of their forms and `fetch()` calls.** The kernel puts a ticket into the live app's pages instead, in every form with `method="post"` that stays on the site and in `fetch()`. It takes the ticket out again before the app sees the request. A request that changes something without a ticket is nobody's. That also stops other sites from acting for someone. A form that a script makes has to use `fetch()`.
 - **Forks never hear who someone is.** In a browser fork, `user` is someone called "You".
-- **People can take their data along.** `/_fabric/account` has a file with everything about them, brings one in from another copy of the app, and deletes the account with its data.
+- **People can take their data along.** `/_fabric/account` has a file with everything about them, brings one in from another copy of the app, and deletes the account with its data. What they published stays without their name, and what others wrote to their forks goes. Versions that the owner merged are history and don't change.
 - **Say what is kept.** The account page has the words. Change them when the app keeps more, and say plainly that the owner can read it.
 - **A lost passkey is a lost account** until email is added, so the page asks for a second one.
 
@@ -160,7 +167,8 @@ Each of these comes from a mistake or an attack that was found on a real Fabric 
 14. **Don't turn on branch previews for the kernel.** They run a branch's code with the kernel's bindings.
 15. **Count bytes while you read and while you unpack,** and stop at the limit. A few KB of gzip can hold gigabytes.
 16. **A short code that a person reads out ends after a few wrong tries.** Otherwise a program can try them all.
-17. **A page that uses the microphone waits for a press.** Any site can open it in a window, and a browser that said yes once doesn't ask again.
+17. **An address that the owner gives for notices is a way out of the server.** Only `https`, never this site itself, no redirects followed, a time limit, and nothing of the answer shown but its number.
+18. **A page that uses the microphone waits for a press.** Any site can open it in a window, and a browser that said yes once doesn't ask again.
 
 ## How this repository does it
 
@@ -176,6 +184,8 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 | `kernel/sign-in.ts`, `kernel/access.ts` | who the owner is |
 | `kernel/accounts.ts` | accounts for visitors, and passkeys at more than one address |
 | `kernel/reports.ts`, `kernel/browser/report.js` | errors, crashes and speed |
+| `kernel/browser/listen.js` | `fabric.listen()`, in every page of the app |
+| `kernel/notices.ts` | what the owner hears by webhook and feed |
 | `kernel/mcp.ts` | the tools for the owner's agents |
 | `kernel/pages.ts`, `kernel/browser/` | the kernel's own pages. `fork.html` runs a fork in a browser |
 | `scripts/bundle-source.mjs` | copies the source into the Worker, before each deploy |
@@ -296,6 +306,6 @@ Then go on with step 6, which needs no server.
 
 ## Not included
 
-Leave these out until someone needs them: `Reply-To` mail and webhooks, mail to the owner about new messages or problems, email addresses for accounts, answers written by a model, several apps on one site, a way for the owner to remove one entry from the app's data (write it into the app if strangers can post there), binary files in `app/`, `git push`, and fetching from the app's code. For the last one, give `globalOutbound` a Worker of the kernel that allows named hosts, and never pass a secret to the app.
+Leave these out until someone needs them: `Reply-To` mail and webhooks, notices to the owner by mail, email addresses for accounts, answers written by a model, several apps on one site, a way for the owner to remove one entry from the app's data (write it into the app if strangers can post there), binary files in `app/`, `git push`, and fetching from the app's code. For the last one, give `globalOutbound` a Worker of the kernel that allows named hosts, and never pass a secret to the app.
 
 The app's code and the owner page share a host name, and are kept apart by the sandbox. With `APP_SANDBOX` set to `off`, that protection is gone, and merged code can act as the owner. Put the owner page on a host name of its own before you do that.

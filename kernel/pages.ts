@@ -1,4 +1,5 @@
 // The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
+import { KINDS as NOTICES, type HookInfo } from "./notices.ts";
 import { METRICS, type Health, type ProblemGroup } from "./reports.ts";
 import type { AccountPasskeyInfo, ForkInboxThread, Message, Pull, Version, VersionDetail, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
 import type { OwnerPasskeyInfo, Who } from "./sign-in.ts";
@@ -46,6 +47,8 @@ const privacy = `<ul>
 <li>The app learns your name and a number for you that is different on every site.</li>
 <li>The site's owner can read what you keep here. So can the app's code, and the owner decides what that code is.</li>
 <li>What you share with others in the app is theirs to see. The app decides what that is.</li>
+<li>If you delete your account, your data goes, and so do the messages that others sent to your forks. Forks, pull requests and messages that you sent stay without your name. Copies that others took keep it.</li>
+<li>While a page waits for news from the app, this site keeps its network address, and forgets it when the page closes.</li>
 <li>Its pages <a href="/_fabric/reports">report errors and speed</a>, without your name. You can turn that off.</li>
 </ul>`;
 
@@ -134,14 +137,23 @@ ${code(pull.diff)}
 ${pull.status === "open" ? `<label>Answer, which everyone can read (optional)<textarea name="answer" rows="2"></textarea></label><div class="actions">${pull.words || pull.deployOnly.length ? "" : button("action", "merge", "Merge", "main")} ${pull.words ? "" : pull.running ? button("action", "stop", "Stop the fork") : button("action", "run", "Run as a fork")} ${button("action", "accept", "Mark as accepted")} ${button("action", "close", "Close")}</div>` : pull.status === "merged" ? "" : `<div class="actions">${button("action", "reopen", "Reopen")}</div>`}
 </form></details>`;
 
+const noticesSection = (hooks: HookInfo[], hasFeed: boolean) => `<h3>Send them somewhere</h3>
+<p>For Slack, Discord or Google Chat, make an incoming webhook there and paste its address. Any other address gets JSON.</p>
+<ul class="list">${hooks.map((hook) => `<li><div><strong>${escape(hook.host)}</strong> <span>ends in <code>${escape(hook.end)}</code>, ${hook.kinds.map((kind) => NOTICES[kind][1]).join(", ")}${hook.sent ? `, last sent ${when(hook.sent)}` : ""}</span>${hook.wrong ? `<p class="removed">${escape(hook.wrong)}. ${hook.paused ? "It stopped trying. Send a test to start it again." : "It will try again."}</p>` : ""}</div> <div class="actions"><form method="post" action="/_fabric/admin/hook-test">${button("id", hook.id, "Send a test")}</form> <form method="post" action="/_fabric/admin/hook-remove">${button("id", hook.id, "Remove", "quiet")}</form></div></li>`).join("")}</ul>
+<form method="post" action="/_fabric/admin/hook"><label>Webhook address<input type="url" name="address" required maxlength="1000" autocomplete="off" spellcheck="false" placeholder="https://"></label>
+${Object.entries(NOTICES).map(([kind, [, many]]) => `<label class="check"><input type="checkbox" name="kind" value="${kind}" checked> New ${many}</label>`).join("")}<button class="main">Add it and send a test</button></form>
+<h3>Or read them in a feed reader</h3>
+<p>${hasFeed ? "The feed is on. Its address was shown once. If it got lost, or someone else has it, make a new one, and the old one stops." : "You get a private address for your feed reader. Whoever has it can read the feed."}</p>
+<div class="actions"><form method="post" action="/_fabric/admin/feed"><button>${hasFeed ? "Make a new address" : "Make a feed address"}</button></form>${hasFeed ? ` <form method="post" action="/_fabric/admin/feed-remove"><button class="quiet">Turn it off</button></form>` : ""}</div>`;
+
 export interface AdminView {
   who: Who; access: boolean; host: string; legacyRpID: string | null; ownerPasskeys: OwnerPasskeyInfo[]; ownerAccountIds: string[]; legacyAccountCount: number; done: string; pulls: (Pull & { diff: Record<string, string> })[]; forks: (Pull & { diff: Record<string, string> })[]; versions: Version[];
-  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number; health: Health;
+  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number; health: Health; hooks: HookInfo[]; hasFeed: boolean;
 }
 const section = (id: string, name: string, body: string, intro = "") => `<section id="${id}" class="panel"><h2>${name}</h2>${intro && `<p>${intro}</p>`}
 ${body}</section>`;
 
-export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done, pulls, forks, versions, inbox, agents, accounts, people, health }: AdminView) => {
+export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done, pulls, forks, versions, inbox, agents, accounts, people, health, hooks, hasFeed }: AdminView) => {
   const ownerSet = new Set(ownerAccountIds);
   const open = pulls.filter(({ status }) => status === "open").length, waiting = inbox.filter((one) => one.waiting).length, wrong = health.problems.filter(({ place }) => place === "app").length;
   const hasNativeOwnerPasskey = ownerPasskeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host);
@@ -171,7 +183,7 @@ ${legacyRpID ? `<p id="owner-legacy-count">${legacyAccountCount === 0 ? `All vis
 <form method="post" action="/_fabric/admin/sign-out"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a class="button quiet" href="/cdn-cgi/access/logout">Sign out</a>` : `<button class="quiet">Sign out</button>`}</form></div>
 ${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
 ${ownerNeedsMigration ? `<p class="done">Domain migration active: <a href="#passkeys">add a native passkey for ${escape(host)}</a> so you can stop relying on <code>${escape(legacyRpID)}</code>.</p>` : ""}
-<nav class="jump" aria-label="On this page"><ul>${([["inbox", "Inbox", waiting, true], ["pulls", "Pull requests", open, true], ["health", "Problems", wrong, true], ["forks", "Forks", forks.length], ["versions", "Versions", versions.length], ["people", "People", people], ["agents", "Agents", agents.length], ["passkeys", "Passkeys", ownerPasskeys.length, ownerNeedsMigration]] as [string, string, number, boolean?][]).filter(([id]) => !(access && (id === "agents" || id === "passkeys"))).map(jump).join("")}</ul></nav>
+<nav class="jump" aria-label="On this page"><ul>${([["inbox", "Inbox", waiting, true], ["pulls", "Pull requests", open, true], ["health", "Problems", wrong, true], ["forks", "Forks", forks.length], ["versions", "Versions", versions.length], ["notices", "Notices", hooks.length + Number(hasFeed), hooks.some(({ wrong }) => wrong)], ["people", "People", people], ["agents", "Agents", agents.length], ["passkeys", "Passkeys", ownerPasskeys.length, ownerNeedsMigration]] as [string, string, number, boolean?][]).filter(([id]) => !(access && (id === "agents" || id === "passkeys"))).map(jump).join("")}</ul></nav>
 <p class="actions"><a class="button main" href="/_fabric/try?owner">Edit the app</a></p>
 ${section("inbox", "Inbox", inbox.map(({ conversation, waiting, messages }) => `<details${waiting ? " open" : ""}><summary>${escape(messages[0].body.trim().split("\n")[0].slice(0, 60))}${messages[0].body.trim().length > 60 ? "…" : ""} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
 ${messages.map((message) => `<div class="words ${message.by === "sender" ? "" : "ours"}"><p><strong>${message.by === "sender" ? "They" : escape(message.by)}</strong> ${when(message.at)}</p>${escape(message.body)}</div>`).join("")}
@@ -180,6 +192,7 @@ ${section("pulls", "Pull requests", pulls.map(review).join("") || `<p class="non
 ${section("health", "Health", healthSection(health), `The last 30 days. Speeds are what three out of four visits beat. <a href="/_fabric/reports">What pages report</a>`)}
 ${section("forks", "Forks", forks.map(review).join("") || `<p class="none">None yet.</p>`, "Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.")}
 ${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b><a href="/_fabric/versions/${version.id}">${version.id}</a></b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
+${section("notices", "Notices", noticesSection(hooks, hasFeed), "Hear about new messages, pull requests and problems without opening this page. A notice says how many there are and links here. It never has the words of others in it.")}
 ${section("people", "People", accounts.length ? `<details${accounts.length <= 20 ? " open" : ""}><summary>Accounts (${accounts.length})</summary><ul class="list">${accounts.map((account) => {
   const isAcctOwner = ownerSet.has(account.id);
   const actions = isAcctOwner
@@ -194,17 +207,21 @@ ${section("agents", "Your agents", access ? "" : `<ul class="list">${agents.map(
 ${ownerPasskeysSection}`, { script: access ? undefined : "admin.js" });
 };
 
+const field = (id: string, label: string, value: string, does: string, main = "") => `<div class="copy"><label for="${id}">${label}</label><input id="${id}" value="${escape(value)}" readonly spellcheck="false"><button data-copy="${id}"${main && ` class="${main}"`}>${does}</button></div>`;
+// The only time that the address is shown.
+export const feedPage = (at: string) => page("Your feed", `<h1>Your feed</h1>
+<p>Copy its address now. It isn't shown again.</p>
+<div class="panel">${field("feed", "Address for your feed reader", at, "Copy address", "main")}
+<p>Whoever has it can see when messages, pull requests and problems arrive, so don't share it.</p></div>
+<p class="actions"><a class="button" href="/_fabric/admin#notices">Back to your notices</a></p>`, { script: "copy.js" });
 // The only time that the key is shown.
-export const keyPage = (name: string, key: string, at: string) => {
-  const field = (id: string, label: string, value: string, does: string, main = "") => `<div class="copy"><label for="${id}">${label}</label><input id="${id}" value="${escape(value)}" readonly spellcheck="false"><button data-copy="${id}"${main && ` class="${main}"`}>${does}</button></div>`;
-  return page("A new key", `<h1>A key for ${escape(name)}</h1>
+export const keyPage = (name: string, key: string, at: string) => page("A new key", `<h1>A key for ${escape(name)}</h1>
 <p>Copy it now. It isn't shown again.</p>
 <div class="panel">${field("key", "Key", key, "Copy key", "main")}
 ${field("at", "MCP address", at, "Copy address")}
 ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add --transport http fabric-${new URL(at).hostname.split(".")[0]} ${at} --header "Authorization: Bearer ${key}"`, "Copy command")}
 <p>Any other agent sends the key as <code>Authorization: Bearer</code>. Whoever has it can act as this agent, so don't put it in a chat or a repository.</p></div>
 <p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
-};
 
 export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[]; forkInbox?: ForkInboxThread[]; legacyRpID?: string | null; isOwner?: boolean } = {}) => {
   const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [], forkInbox = extra.forkInbox ?? [], legacyRpID = extra.legacyRpID ?? null, isOwner = Boolean(extra.isOwner);

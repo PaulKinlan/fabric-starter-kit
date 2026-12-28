@@ -2,6 +2,7 @@
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
 import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { feedOf, GATHER, hookBody, MOST_FAILURES, nextTry, noticeText, QUIET, readHook, type HookInfo, type Kind, type Notice } from "./notices.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE, SOURCE_HASH, STARTER_APP_HASH } from "./source.ts";
 
@@ -76,10 +77,12 @@ const schema = `
   CREATE TABLE IF NOT EXISTS problems (key TEXT PRIMARY KEY, place TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL, page TEXT NOT NULL, browser TEXT NOT NULL,
     first_version INTEGER NOT NULL, last_version INTEGER NOT NULL, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS problems_by_time ON problems (place, last);
+  CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS hooks (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, site TEXT NOT NULL, kinds TEXT NOT NULL, seen INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, wrong TEXT, sent INTEGER, next INTEGER);
   CREATE TABLE IF NOT EXISTS speed (place TEXT NOT NULL, version INTEGER NOT NULL, metric TEXT NOT NULL, day INTEGER NOT NULL, step INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (place, version, metric, day, step));`;
 
 // What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
-const HARNESS = 3;
+const HARNESS = 4;
 const START = `import { DurableObject } from "cloudflare:workers";
 import app from "./index.js";
 const PEOPLE = "~people/";
@@ -87,6 +90,14 @@ const PEOPLE = "~people/";
 const said = [], words = (value) => value instanceof Error ? String(value) : typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
 const keep = (type, values) => { try { if (said.length < 10) said.push({ type, message: values.map(words).join(" ").slice(0, 500), stack: String(values.find((value) => value instanceof Error)?.stack ?? "").slice(0, 2000) }); } catch {} };
 for (const [name, type] of [["error", "server-log"], ["warn", "server-warning"]]) { const log = console[name]; console[name] = (...values) => { log.apply(console, values); keep(type, values); }; }
+// What the app tells the pages that are open now. It goes the same way, once the app has answered. kernel/browser/fork.html has this too.
+const teller = (told) => (topic, data = null) => {
+  const text = JSON.stringify(data);
+  if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(topic)) throw new Error("A topic is up to 64 letters, digits and . : _ -");
+  if (text === undefined || new TextEncoder().encode(text).length > 2000) throw new Error("One message can be up to 2 KB of JSON");
+  if (told.length > 9) throw new Error("One request can tell up to 10 messages");
+  told.push([String(topic), JSON.parse(text)]);
+};
 export class App extends DurableObject {
   // What people keep for themselves is under a name that the shared store refuses, so share() can't publish it by accident.
   open(key) { if (String(key).startsWith(PEOPLE)) throw new Error("That is someone's own data. Use mine"); return String(key); }
@@ -113,9 +124,10 @@ export class App extends DurableObject {
   async fetch(request) {
     const headers = new Headers(request.headers), sent = headers.get("fabric-user");
     headers.delete("fabric-user");
+    const told = [];
     let answer, failed = "";
     try {
-      const given = await app.fetch(new Request(request, { headers }), this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null));
+      const given = await app.fetch(new Request(request, { headers }), { ...this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null), tell: teller(told) });
       answer = new Response(given.body, given);
     } catch (error) {
       failed = String(error?.message ?? error).slice(0, 500) || "It failed";
@@ -123,7 +135,7 @@ export class App extends DurableObject {
       keep("server-error", [error]);
       answer = new Response(null, { status: 500 });
     }
-    answer.headers.set("fabric-said", encodeURIComponent(JSON.stringify({ failed, said: said.splice(0) })));
+    answer.headers.set("fabric-said", encodeURIComponent(JSON.stringify({ failed, said: said.splice(0), told })));
     return answer;
   }
   async take(user) { return JSON.stringify({ mine: Object.fromEntries(await this.mine(user).list()), shared: await app.about?.(this.given(user)) ?? null }); }
@@ -135,10 +147,14 @@ export class App extends DurableObject {
   async share() { return JSON.stringify(await app.share?.({ store: this.store }) ?? {}); }
   async seed(data) { await app.seed?.(JSON.parse(data), { store: this.store }); }
 }`;
+interface Hook { id: string; address: string; site: string; kinds: string; seen: number; failures: number; wrong: string | null; sent: number | null; next: number | null }
 type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
+// How Chrome, Firefox and Safari say that a visitor lost the network. The owner can read it, but it isn't worth a notice.
+const OFFLINE = /Failed to fetch|NetworkError when attempting|^(TypeError: )?Load failed/;
 const DAY = 86_400_000, KEEP = 30 * DAY;
 const biggestFile = 500_000, MOST_OBJECTS = 20_000;
+const MOST_LISTENERS = 2000, LISTENERS_EACH = 100, TOPIC = /^[\w.:-]{1,64}$/;
 
 export class Kernel extends DurableObject<Env> {
   private running = new Map<string, string>(); // facet -> the code it has
@@ -184,8 +200,15 @@ export class Kernel extends DurableObject<Env> {
         for (const prefix of ["sign-in:challenge:", "sign-in:account-challenge:", "sign-in:owner-pk-challenge:"]) for (const [key] of [...ctx.storage.kv.list({ prefix, limit: 10_000 })]) ctx.storage.kv.delete(key);
         ctx.storage.kv.put("challenges-moved", true);
       }
+      // Accounts that were deleted before deleting took the name off.
+      if (!ctx.storage.kv.get("names-taken-off")) {
+        for (const { id } of this.rows<{ id: string }>("SELECT account_id AS id FROM pulls WHERE account_id IS NOT NULL UNION SELECT account_id FROM messages WHERE account_id IS NOT NULL EXCEPT SELECT id FROM accounts")) this.takeNameOff(id);
+        ctx.storage.kv.put("names-taken-off", true);
+      }
       await this.takeDeploy();
     });
+    // Answered without waking this object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   private rows<T>(query: string, ...args: SqlStorageValue[]): T[] { return this.ctx.storage.sql.exec(query, ...args).toArray() as T[]; }
@@ -270,8 +293,15 @@ export class Kernel extends DurableObject<Env> {
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
     const id = (base ?? 0) + 1;
     this.rows("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)", id, JSON.stringify(sorted), note, by, at, commit.id);
-    this.rows("UPDATE pulls SET commit_id = NULL WHERE commit_id IS NOT NULL");
+    this.forgetCommits("commit_id IS NOT NULL");
     return id;
+  }
+
+  // A fork's commit has its author's name in it, and it is made again when someone clones. So an old one goes, and doesn't stay to be read.
+  private forgetCommits(which: string, ...args: SqlStorageValue[]) {
+    this.rows(`DELETE FROM objects WHERE id IN (SELECT commit_id FROM pulls WHERE commit_id IS NOT NULL AND ${which}) AND id NOT IN (SELECT commit_id FROM versions)`, ...args);
+    this.rows(`UPDATE pulls SET commit_id = NULL WHERE ${which}`, ...args);
+    this.packs.clear();
   }
 
   // Changes that the running site can take: only to app/, and only code that answers.
@@ -503,8 +533,9 @@ export class Kernel extends DurableObject<Env> {
       // The owner's own forks need nobody's permission. They run in the same sandbox as any other.
       const allowed = isOwner ? revision : null;
       if (mine) {
+        this.forgetCommits("id = ?", mine.id);
         this.rows(
-          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END, commit_id = NULL WHERE id = ?",
+          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END WHERE id = ?",
           base, files && JSON.stringify(files), revision, note || mine.note, allowed, authorLabel, actor?.accountId ?? null, actor?.agentName ?? null, isVerified, mine.id,
         );
         return { id: mine.public_id, token };
@@ -514,6 +545,7 @@ export class Kernel extends DurableObject<Env> {
         "INSERT INTO pulls (public_id, base, files, revision, note, by, allowed, token, at, kind, account_id, agent_name, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         publicId, base, files && JSON.stringify(files), revision, note, authorLabel, allowed, secret, Date.now(), input.kind ?? "pull", actor?.accountId ?? null, actor?.agentName ?? null, isVerified,
       );
+      if (input.kind !== "fork" && !isOwner && !(await this.isOwners(actor))) await this.notice("pull", `/_fabric/changes/${publicId}`);
       return { id: publicId, token: secret };
     }, 201);
   }
@@ -542,7 +574,10 @@ export class Kernel extends DurableObject<Env> {
         same();
         if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to run");
         this.rows("UPDATE pulls SET allowed = revision WHERE public_id = ?", id);
-      } else if (action === "stop") this.rows("UPDATE pulls SET allowed = NULL WHERE public_id = ?", id);
+      } else if (action === "stop") {
+        this.rows("UPDATE pulls SET allowed = NULL WHERE public_id = ?", id);
+        this.hangUp(`fork-${id}`);
+      }
       else if (action === "close" || action === "accept") {
         this.rows("UPDATE pulls SET status = ?, answer = ?, allowed = NULL, seeded = 0 WHERE public_id = ?", action === "close" ? "closed" : "accepted", answer, id);
         this.drop(`fork-${id}`);
@@ -568,7 +603,7 @@ export class Kernel extends DurableObject<Env> {
       return { class: worker.getDurableObjectClass("App") };
     }) as unknown as AppStub;
   }
-  private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); }
+  private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); this.hangUp(name); }
 
   private async liveFacet() {
     const { id } = this.live();
@@ -590,9 +625,10 @@ export class Kernel extends DurableObject<Env> {
     const start = Date.now(), page = scrub(new URL(request.url).pathname, 200), problems: Problem[] = [];
     const add = (type: string, message: string, stack = "") => problems.push({ type, message: scrub(message), stack: scrub(stack, 2000), page: `${request.method} ${page}`, browser: "" });
     try {
-      const { response, failed, said } = heard(await work());
+      const { response, failed, said, told } = heard(await work());
       for (const { type, message, stack } of said) add(type, message, stack);
       if (failed) throw new Error(failed, { cause: "said" });
+      this.tell(place, told);
       if (response.status >= 500) add("server-error", `The app answered ${response.status}`);
       return response;
     } catch (error) {
@@ -638,6 +674,33 @@ export class Kernel extends DurableObject<Env> {
     } finally { this.drop(name); }
   }
 
+  // --- Telling open pages what changed ---
+
+  // A page's WebSocket ends here. Only kernel/worker.ts can call this, and it says which copy of the app the page is of and who opens it.
+  // What waits costs nothing: this object can stop in between, and the connections stay.
+  fetch(request: Request): Response {
+    const { pathname, searchParams } = new URL(request.url), place = pathname.slice(1), from = `from ${request.headers.get("fabric-sender")}`;
+    const topics = [...new Set(searchParams.getAll("topic"))];
+    const no = (status: number, error: string) => Response.json({ error }, { status, headers: { "access-control-allow-origin": "*" } });
+    if (!topics.length || topics.length > 8 || !topics.every((topic) => TOPIC.test(topic))) return no(400, "Ask for 1 to 8 topics, as ?topic=. Each is up to 64 letters, digits and . : _ -");
+    if (place !== "app") { try { if (!this.shown(this.pullRow(place.slice("fork-".length))).running) return no(404, "That fork isn't running here"); } catch { return no(404, "There is no such fork"); } }
+    if (this.ctx.getWebSockets(from).length >= LISTENERS_EACH || this.ctx.getWebSockets().length >= MOST_LISTENERS) return no(429, "Too many pages are listening. Try again later");
+    const { 0: theirs, 1: ours } = new WebSocketPair();
+    this.ctx.acceptWebSocket(ours, [place, from, ...topics.map((topic) => `${place}/${topic}`)]);
+    return new Response(null, { status: 101, webSocket: theirs });
+  }
+  // Pages only listen. To say something they send the app a request, which has limits and says who asks.
+  webSocketMessage(socket: WebSocket) { socket.close(1008, "This only listens"); }
+  private hangUp(place: string) { for (const socket of this.ctx.getWebSockets(place)) socket.close(1001, "This copy of the app stopped"); }
+  // A fork's code is a stranger's and could write the header itself, so the limits count again here.
+  private tell(place: string, told: unknown) {
+    for (const [topic, data] of (Array.isArray(told) ? told : []).slice(0, 10).filter(Array.isArray)) {
+      const message = JSON.stringify([topic, data ?? null]);
+      if (typeof topic !== "string" || !TOPIC.test(topic) || message.length > 2100) continue;
+      for (const socket of this.ctx.getWebSockets(`${place}/${topic}`)) try { socket.send(message); } catch {} // It is closing.
+    }
+  }
+
   // --- Inbox ---
 
   ask(body: string, sender: string, conversation?: string, actor?: Actor | null, forkId?: string): Promise<Outcome> {
@@ -653,6 +716,8 @@ export class Kernel extends DurableObject<Env> {
         "INSERT INTO messages (conversation, by, body, at, account_id, agent_name, verified, fork_id, is_reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
         id, by, body.trim(), Date.now(), actor?.accountId ?? null, actor?.agentName ?? null, actor ? 1 : 0, forkId ?? null,
       );
+      // A fork's messages are for whoever made it, if they have an account.
+      if (!(forkId && this.pullRow(forkId).account_id) && !(await this.isOwners(actor))) await this.notice("message", "/_fabric/admin#inbox");
       return { conversation: id };
     }, 201);
   }
@@ -979,9 +1044,19 @@ export class Kernel extends DurableObject<Env> {
         await this.failed("forget", error);
         throw new Refused(500, "The app couldn't delete the data, so the account is still there. Ask the site's owner");
       }
-      for (const [table, column] of [["visitor_agents", "account"], ["visitor_agent_claims", "account"], ["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
+      this.takeNameOff(id);
+      for (const [table, column] of [["visitor_agents", "account"], ["visitor_agent_claims", "account"], ["visitor_agent_claims", "requested_account"], ["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
       return { ok: true };
     });
+  }
+
+  // What someone published stays, since others may use it, but without who made it. What others wrote to the owner of a fork was for that
+  // person alone. It goes, because the inbox of a fork that nobody owns is the site owner's.
+  private takeNameOff(account: string) {
+    this.rows("DELETE FROM messages WHERE fork_id IN (SELECT public_id FROM pulls WHERE account_id = ?)", account);
+    this.rows("UPDATE messages SET by = CASE WHEN is_reply = 0 THEN 'sender' ELSE 'someone' END, account_id = NULL, agent_name = NULL, verified = 0 WHERE account_id = ?", account);
+    this.forgetCommits("account_id = ?", account);
+    this.rows("UPDATE pulls SET by = 'someone', account_id = NULL, agent_name = NULL, verified = 0 WHERE account_id = ?", account);
   }
 
   // --- Health: what went wrong, and how fast it was. See kernel/reports.ts ---
@@ -1015,12 +1090,16 @@ export class Kernel extends DurableObject<Env> {
     if (this.env.REPORTS === "off") return;
     try {
       const now = Date.now(), old = now - KEEP;
+      let fresh = false;
       for (const problem of problems) {
         const key = await groupOf(place, problem), { type, message, stack, page, browser } = problem;
-        this.rows(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-          ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last`,
+        const [{ count }] = this.rows<{ count: number }>(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last RETURNING count`,
           key, place, type, message, stack, page, browser, version, version, now, now);
+        fresh ||= count === 1 && /^(app|kernel)$/.test(place) && /^(server-error|error|unhandled-rejection|crash|tab-died)$/.test(type) && !OFFLINE.test(message);
       }
+      // Anyone can send a report, so a day has only so many of these.
+      if (fresh && this.tryLimit("notice-problem", "all", 20, 20)) await this.notice("problem", "/_fabric/admin#health");
       if (problems.length) {
         this.rows("DELETE FROM problems WHERE last < ?", old);
         // Each place keeps its own newest, so nobody can push out the app's problems with a fork's.
@@ -1074,6 +1153,92 @@ export class Kernel extends DurableObject<Env> {
     });
   }
 
+  // --- Notices for the owner. See kernel/notices.ts ---
+
+  private async isOwners(actor?: Actor | null): Promise<boolean> {
+    if (!actor) return false;
+    const [owner, adopted] = await Promise.all([this.getSetting("owner"), this.getSetting("owner-accounts")]);
+    return [owner && JSON.parse(owner).userId, ...(adopted ? JSON.parse(adopted) : [])].includes(actor.accountId);
+  }
+  // What it is about has happened already, so this doesn't throw.
+  private async notice(kind: Kind, path: string) {
+    try {
+      const now = Date.now();
+      this.rows("INSERT INTO notices (kind, path, at) VALUES (?, ?, ?)", kind, path, now);
+      this.rows("DELETE FROM notices WHERE at < ? OR id <= (SELECT max(id) - 500 FROM notices)", now - KEEP);
+      this.rows("UPDATE hooks SET next = max(?, COALESCE(sent, 0) + ?) WHERE next IS NULL AND failures < ? AND instr(kinds, ?)", now + GATHER, QUIET, MOST_FAILURES, kind);
+      await this.wakeForHooks();
+    } catch (error) { console.error("notice", error); }
+  }
+  private async wakeForHooks() {
+    const [{ next }] = this.rows<{ next: number | null }>("SELECT min(next) AS next FROM hooks"), set = await this.ctx.storage.getAlarm();
+    if (next !== null && (set === null || set > next)) await this.ctx.storage.setAlarm(next);
+  }
+  // Cloudflare runs this at the time that was set, also when nobody visits. It can come twice, so a notice can too.
+  async alarm() {
+    const results = await Promise.allSettled(this.rows<Hook>("SELECT * FROM hooks WHERE next <= ?", Date.now()).map((hook) => this.deliver(hook)));
+    for (const result of results) if (result.status === "rejected") console.error("notice", result.reason);
+    await this.wakeForHooks();
+  }
+  private async deliver(hook: Hook) {
+    const found = this.rows<{ kind: Kind; n: number; last: number }>("SELECT kind, count(*) AS n, max(id) AS last FROM notices WHERE id > ? AND instr(?, kind) GROUP BY kind", hook.seen, hook.kinds);
+    if (!found.length) return void this.rows("UPDATE hooks SET next = NULL WHERE id = ?", hook.id);
+    const last = Math.max(...found.map((one) => one.last)), count = Object.fromEntries(found.map(({ kind, n }) => [kind, n]));
+    const wrong = await this.send(hook.address, hookBody(hook.address, noticeText(count, hook.site), { site: hook.site, id: last, new: count })), now = Date.now();
+    if (wrong === null) this.rows("UPDATE hooks SET seen = ?1, failures = 0, wrong = NULL, sent = ?2, next = CASE WHEN EXISTS (SELECT 1 FROM notices WHERE id > ?1 AND instr(hooks.kinds, kind)) THEN ?3 END WHERE id = ?4", last, now, now + QUIET, hook.id);
+    else this.rows("UPDATE hooks SET failures = failures + 1, wrong = ?, next = ? WHERE id = ?", wrong, hook.failures + 1 < MOST_FAILURES ? now + nextTry(hook.failures + 1) : null, hook.id);
+  }
+  // What went wrong, or null. Only the number of an answer is kept, and a redirect isn't followed, since it could lead anywhere.
+  private async send(address: string, body: object): Promise<string | null> {
+    try {
+      const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(10_000) });
+      await answer.body?.cancel();
+      return answer.ok ? null : `It answered ${answer.status}`;
+    } catch { return "It didn't answer"; }
+  }
+  private sendTest(address: string, site: string) { return this.send(address, hookBody(address, `This is a test. Notices from ${new URL(site).host} will arrive here.`, { site, id: 0, new: {} })); }
+
+  // The address of a hook is often all that it takes to write there, so the owner page doesn't show it again.
+  hooks(): HookInfo[] {
+    return this.rows<Hook>("SELECT * FROM hooks ORDER BY rowid").map(({ id, address, kinds, sent, wrong, failures }) => ({ id, host: new URL(address).host, end: address.slice(-4), kinds: kinds.split(" ") as Kind[], sent, wrong, paused: failures >= MOST_FAILURES }));
+  }
+  addHook(given: string, kinds: string[], site: string): Promise<Outcome> {
+    return outcome(async () => {
+      const hook = readHook(given, kinds, new URL(site));
+      const room = () => {
+        if (this.rows("SELECT 1 FROM hooks").length >= 5) throw new Refused(409, "There can be up to 5 of these. Remove one first");
+        if (this.rows("SELECT 1 FROM hooks WHERE address = ?", hook.address).length) throw new Refused(409, "That address is there already");
+      };
+      room();
+      const wrong = await this.sendTest(hook.address, site);
+      if (wrong) throw new Refused(422, `A test didn't arrive there. ${wrong}`);
+      room();
+      this.rows("INSERT INTO hooks (id, address, site, kinds, seen) VALUES (?, ?, ?, ?, (SELECT COALESCE(max(id), 0) FROM notices))", crypto.randomUUID(), hook.address, site, hook.kinds.join(" "));
+      return { ok: true };
+    });
+  }
+  // When it arrives, what waited goes out as well.
+  testHook(id: string): Promise<Outcome> {
+    return outcome(async () => {
+      const [hook] = this.rows<Hook>("SELECT * FROM hooks WHERE id = ?", id);
+      if (!hook) throw new Refused(404, "That is gone already");
+      const wrong = await this.sendTest(hook.address, hook.site);
+      if (wrong) throw new Refused(422, `The test didn't arrive. ${wrong}`);
+      if (hook.failures) this.rows("UPDATE hooks SET failures = 0, wrong = NULL, next = ? WHERE id = ?", Date.now(), id);
+      await this.wakeForHooks();
+      return { ok: true };
+    });
+  }
+  removeHook(id: string) { this.rows("DELETE FROM hooks WHERE id = ?", id); }
+
+  // Whoever has the feed's address can read it, so only a hash of it is kept, as with a key.
+  setFeed(hash: string | null) { if (hash) this.ctx.storage.kv.put("feed", { hash, at: Date.now() }); else this.ctx.storage.kv.delete("feed"); }
+  hasFeed(): boolean { return Boolean(this.ctx.storage.kv.get("feed")); }
+  feed(hash: string, site: string): string | null {
+    const feed = this.ctx.storage.kv.get<{ hash: string; at: number }>("feed");
+    return feed?.hash === hash ? feedOf(this.rows<Notice>("SELECT id, kind, path, at FROM notices ORDER BY id DESC LIMIT 50"), site, feed.at) : null;
+  }
+
   // --- For kernel/sign-in.ts ---
 
   limit(what: string, sender: string, each: number, all: number) {
@@ -1110,10 +1275,10 @@ const codeOf = (files: Files) => revisionOf(Object.fromEntries(Object.entries(fi
 const line = (text: string) => (text ?? "").trim().split("\n")[0].slice(0, 120);
 
 // Takes off the header that START puts on an answer.
-function heard(answer: Response): { response: Response; failed: string; said: { type: string; message: string; stack: string }[] } {
-  const response = new Response(answer.body, answer), { failed, said } = JSON.parse(decodeURIComponent(answer.headers.get("fabric-said")!));
+function heard(answer: Response): { response: Response; failed: string; said: { type: string; message: string; stack: string }[]; told: unknown } {
+  const response = new Response(answer.body, answer), { failed, said, told } = JSON.parse(decodeURIComponent(answer.headers.get("fabric-said")!));
   response.headers.delete("fabric-said");
-  return { response, failed, said };
+  return { response, failed, said, told };
 }
 
 // An error that crosses to the Worker loses its status, so results travel as values.
