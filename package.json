@@ -22,8 +22,8 @@
     "check:app": "node scripts/validate-app.mjs",
     "check:site": "node scripts/check-site.mjs",
     "validate": "node scripts/validate.mjs",
-    "validate:app": "npm run check:app",
-    "validate:site": "npm run check:site",
+    "validate:app": "npm run check:app --",
+    "validate:site": "npm run check:site --",
     "starter": "node scripts/starter-hash.mjs",
     "claim": "node scripts/claim.mjs"
   },

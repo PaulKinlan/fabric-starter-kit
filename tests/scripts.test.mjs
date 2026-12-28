@@ -118,13 +118,24 @@ test("the script names say what they check: check looks here, check:site at a li
   assert.equal(s.check, "node scripts/check.mjs");
   assert.equal(s["check:app"], "node scripts/validate-app.mjs");
   assert.equal(s["check:site"], "node scripts/check-site.mjs");
-  // The old names stay, as pass-throughs, so every command has one home.
+  // The old names stay, as pass-throughs, so every command has one home. The trailing -- keeps
+  // the inner npm from eating flags such as --json for itself.
   assert.equal(s.validate, "node scripts/validate.mjs"); // also the bin: fabric-check entry
-  assert.equal(s["validate:app"], "npm run check:app");
-  assert.equal(s["validate:site"], "npm run check:site");
+  assert.equal(s["validate:app"], "npm run check:app --");
+  assert.equal(s["validate:site"], "npm run check:site --");
   // What check runs has to be made of names this file just proved are there.
   const gate = readFileSync("scripts/check.mjs", "utf8");
   for (const step of ["check:app", "test:fast"]) assert.ok(gate.includes(`"run", "${step}"`), `scripts/check.mjs runs npm run ${step}`);
+});
+
+test("the old names forward every argument, flags included", () => {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  // --json is a flag the inner npm would keep for itself without the trailing --: the JSON
+  // the script printed would come back as PASS lines.
+  const through = spawnSync(npm, ["run", "--silent", "validate:app", "--", "examples/garden", "--json"], { encoding: "utf8" });
+  const report = JSON.parse(through.stdout);
+  assert.equal(report.ok, true, through.stdout.slice(0, 200));
+  assert.ok(report.passed > 0, through.stdout.slice(0, 200));
 });
 
 test("check takes no address and no other argument, and says where each belongs", (t) => {
