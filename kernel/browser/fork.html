@@ -49,7 +49,19 @@ const load = (files) => {
 };
 
 // The site's real address, so that an app can show it. Nothing is asked there: the app answers.
-const ask = (path, options = {}) => app.fetch(new Request(new URL(path, location.origin), options), { store, user: { id: "you", name: "You" }, mine });
+const ask = async (path, options = {}) => {
+  const told = [], answer = await app.fetch(new Request(new URL(path, location.origin), options), { store, user: { id: "you", name: "You" }, mine, tell: teller(told) });
+  for (const one of told) frame.contentWindow?.postMessage({ told: one }, "*");
+  return answer;
+};
+// The same as in kernel/store.ts. There is one page here, so it tells that one.
+const teller = (told) => (topic, data = null) => {
+  const text = JSON.stringify(data);
+  if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(topic)) throw new Error("A topic is up to 64 letters, digits and . : _ -");
+  if (text === undefined || new TextEncoder().encode(text).length > 2000) throw new Error("One message can be up to 2 KB of JSON");
+  if (told.length > 9) throw new Error("One request can tell up to 10 messages");
+  told.push([String(topic), JSON.parse(text)]);
+};
 const asData = async (response) => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   return `data:${response.headers.get("content-type") ?? "text/plain"};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
@@ -66,6 +78,15 @@ const inPage = `(() => {
   addEventListener("submit", (event) => { if (event.defaultPrevented) return; event.preventDefault(); const form = event.target, fields = new URLSearchParams(new FormData(form, event.submitter)).toString(), to = form.getAttribute("action") ?? ""; if (!here(to || "./")) return;
     if (form.method === "post") ask({ go: to, method: "POST", body: fields, type: "application/x-www-form-urlencoded" }); else ask({ go: to.split("?")[0] + "?" + fields, method: "GET" }); });
   window.fetch = async (to, { method = "GET", body, headers } = {}) => { const { status, bytes, type } = await ask({ fetch: String(to), method, body: body === undefined ? undefined : await new Response(body).text(), type: new Headers(headers).get("content-type") ?? "text/plain" }); return new Response(status === 204 ? null : bytes, { status, headers: { "content-type": type } }); };
+  const listeners = new Set();
+  window.fabric = { listen(topic, heard, opened) {
+    if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(topic)) throw new Error("A topic is up to 64 letters, digits and . : _ -");
+    const one = { topic: String(topic), heard };
+    listeners.add(one);
+    if (opened) setTimeout(opened);
+    return () => { listeners.delete(one); };
+  } };
+  addEventListener("message", ({ source, data }) => { if (source === parent && data?.told) for (const { topic, heard } of [...listeners]) if (topic === data.told[0]) heard(data.told[1]); });
 })()`;
 
 const visit = async (path, options) => {

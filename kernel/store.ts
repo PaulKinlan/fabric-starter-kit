@@ -79,7 +79,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS speed (place TEXT NOT NULL, version INTEGER NOT NULL, metric TEXT NOT NULL, day INTEGER NOT NULL, step INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (place, version, metric, day, step));`;
 
 // What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
-const HARNESS = 3;
+const HARNESS = 4;
 const START = `import { DurableObject } from "cloudflare:workers";
 import app from "./index.js";
 const PEOPLE = "~people/";
@@ -87,6 +87,14 @@ const PEOPLE = "~people/";
 const said = [], words = (value) => value instanceof Error ? String(value) : typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
 const keep = (type, values) => { try { if (said.length < 10) said.push({ type, message: values.map(words).join(" ").slice(0, 500), stack: String(values.find((value) => value instanceof Error)?.stack ?? "").slice(0, 2000) }); } catch {} };
 for (const [name, type] of [["error", "server-log"], ["warn", "server-warning"]]) { const log = console[name]; console[name] = (...values) => { log.apply(console, values); keep(type, values); }; }
+// What the app tells the pages that are open now. It goes the same way, once the app has answered. kernel/browser/fork.html has this too.
+const teller = (told) => (topic, data = null) => {
+  const text = JSON.stringify(data);
+  if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(topic)) throw new Error("A topic is up to 64 letters, digits and . : _ -");
+  if (text === undefined || new TextEncoder().encode(text).length > 2000) throw new Error("One message can be up to 2 KB of JSON");
+  if (told.length > 9) throw new Error("One request can tell up to 10 messages");
+  told.push([String(topic), JSON.parse(text)]);
+};
 export class App extends DurableObject {
   // What people keep for themselves is under a name that the shared store refuses, so share() can't publish it by accident.
   open(key) { if (String(key).startsWith(PEOPLE)) throw new Error("That is someone's own data. Use mine"); return String(key); }
@@ -113,9 +121,10 @@ export class App extends DurableObject {
   async fetch(request) {
     const headers = new Headers(request.headers), sent = headers.get("fabric-user");
     headers.delete("fabric-user");
+    const told = [];
     let answer, failed = "";
     try {
-      const given = await app.fetch(new Request(request, { headers }), this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null));
+      const given = await app.fetch(new Request(request, { headers }), { ...this.given(sent ? JSON.parse(decodeURIComponent(sent)) : null), tell: teller(told) });
       answer = new Response(given.body, given);
     } catch (error) {
       failed = String(error?.message ?? error).slice(0, 500) || "It failed";
@@ -123,7 +132,7 @@ export class App extends DurableObject {
       keep("server-error", [error]);
       answer = new Response(null, { status: 500 });
     }
-    answer.headers.set("fabric-said", encodeURIComponent(JSON.stringify({ failed, said: said.splice(0) })));
+    answer.headers.set("fabric-said", encodeURIComponent(JSON.stringify({ failed, said: said.splice(0), told })));
     return answer;
   }
   async take(user) { return JSON.stringify({ mine: Object.fromEntries(await this.mine(user).list()), shared: await app.about?.(this.given(user)) ?? null }); }
@@ -139,6 +148,7 @@ type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise
 
 const DAY = 86_400_000, KEEP = 30 * DAY;
 const biggestFile = 500_000, MOST_OBJECTS = 20_000;
+const MOST_LISTENERS = 2000, LISTENERS_EACH = 100, TOPIC = /^[\w.:-]{1,64}$/;
 
 export class Kernel extends DurableObject<Env> {
   private running = new Map<string, string>(); // facet -> the code it has
@@ -186,6 +196,8 @@ export class Kernel extends DurableObject<Env> {
       }
       await this.takeDeploy();
     });
+    // Answered without waking this object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   private rows<T>(query: string, ...args: SqlStorageValue[]): T[] { return this.ctx.storage.sql.exec(query, ...args).toArray() as T[]; }
@@ -542,7 +554,10 @@ export class Kernel extends DurableObject<Env> {
         same();
         if (!row.files) throw new Refused(409, "This one is only words, so there is nothing to run");
         this.rows("UPDATE pulls SET allowed = revision WHERE public_id = ?", id);
-      } else if (action === "stop") this.rows("UPDATE pulls SET allowed = NULL WHERE public_id = ?", id);
+      } else if (action === "stop") {
+        this.rows("UPDATE pulls SET allowed = NULL WHERE public_id = ?", id);
+        this.hangUp(`fork-${id}`);
+      }
       else if (action === "close" || action === "accept") {
         this.rows("UPDATE pulls SET status = ?, answer = ?, allowed = NULL, seeded = 0 WHERE public_id = ?", action === "close" ? "closed" : "accepted", answer, id);
         this.drop(`fork-${id}`);
@@ -568,7 +583,7 @@ export class Kernel extends DurableObject<Env> {
       return { class: worker.getDurableObjectClass("App") };
     }) as unknown as AppStub;
   }
-  private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); }
+  private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); this.hangUp(name); }
 
   private async liveFacet() {
     const { id } = this.live();
@@ -590,9 +605,10 @@ export class Kernel extends DurableObject<Env> {
     const start = Date.now(), page = scrub(new URL(request.url).pathname, 200), problems: Problem[] = [];
     const add = (type: string, message: string, stack = "") => problems.push({ type, message: scrub(message), stack: scrub(stack, 2000), page: `${request.method} ${page}`, browser: "" });
     try {
-      const { response, failed, said } = heard(await work());
+      const { response, failed, said, told } = heard(await work());
       for (const { type, message, stack } of said) add(type, message, stack);
       if (failed) throw new Error(failed, { cause: "said" });
+      this.tell(place, told);
       if (response.status >= 500) add("server-error", `The app answered ${response.status}`);
       return response;
     } catch (error) {
@@ -636,6 +652,33 @@ export class Kernel extends DurableObject<Env> {
     } catch (error) {
       throw new Refused(422, `The new code doesn't work, so the live version stays: ${error instanceof Error ? error.message : error}`);
     } finally { this.drop(name); }
+  }
+
+  // --- Telling open pages what changed ---
+
+  // A page's WebSocket ends here. Only kernel/worker.ts can call this, and it says which copy of the app the page is of and who opens it.
+  // What waits costs nothing: this object can stop in between, and the connections stay.
+  fetch(request: Request): Response {
+    const { pathname, searchParams } = new URL(request.url), place = pathname.slice(1), from = `from ${request.headers.get("fabric-sender")}`;
+    const topics = [...new Set(searchParams.getAll("topic"))];
+    const no = (status: number, error: string) => Response.json({ error }, { status, headers: { "access-control-allow-origin": "*" } });
+    if (!topics.length || topics.length > 8 || !topics.every((topic) => TOPIC.test(topic))) return no(400, "Ask for 1 to 8 topics, as ?topic=. Each is up to 64 letters, digits and . : _ -");
+    if (place !== "app") { try { if (!this.shown(this.pullRow(place.slice("fork-".length))).running) return no(404, "That fork isn't running here"); } catch { return no(404, "There is no such fork"); } }
+    if (this.ctx.getWebSockets(from).length >= LISTENERS_EACH || this.ctx.getWebSockets().length >= MOST_LISTENERS) return no(429, "Too many pages are listening. Try again later");
+    const { 0: theirs, 1: ours } = new WebSocketPair();
+    this.ctx.acceptWebSocket(ours, [place, from, ...topics.map((topic) => `${place}/${topic}`)]);
+    return new Response(null, { status: 101, webSocket: theirs });
+  }
+  // Pages only listen. To say something they send the app a request, which has limits and says who asks.
+  webSocketMessage(socket: WebSocket) { socket.close(1008, "This only listens"); }
+  private hangUp(place: string) { for (const socket of this.ctx.getWebSockets(place)) socket.close(1001, "This copy of the app stopped"); }
+  // A fork's code is a stranger's and could write the header itself, so the limits count again here.
+  private tell(place: string, told: unknown) {
+    for (const [topic, data] of (Array.isArray(told) ? told : []).slice(0, 10).filter(Array.isArray)) {
+      const message = JSON.stringify([topic, data ?? null]);
+      if (typeof topic !== "string" || !TOPIC.test(topic) || message.length > 2100) continue;
+      for (const socket of this.ctx.getWebSockets(`${place}/${topic}`)) try { socket.send(message); } catch {} // It is closing.
+    }
   }
 
   // --- Inbox ---
@@ -1110,10 +1153,10 @@ const codeOf = (files: Files) => revisionOf(Object.fromEntries(Object.entries(fi
 const line = (text: string) => (text ?? "").trim().split("\n")[0].slice(0, 120);
 
 // Takes off the header that START puts on an answer.
-function heard(answer: Response): { response: Response; failed: string; said: { type: string; message: string; stack: string }[] } {
-  const response = new Response(answer.body, answer), { failed, said } = JSON.parse(decodeURIComponent(answer.headers.get("fabric-said")!));
+function heard(answer: Response): { response: Response; failed: string; said: { type: string; message: string; stack: string }[]; told: unknown } {
+  const response = new Response(answer.body, answer), { failed, said, told } = JSON.parse(decodeURIComponent(answer.headers.get("fabric-said")!));
   response.headers.delete("fabric-said");
-  return { response, failed, said };
+  return { response, failed, said, told };
 }
 
 // An error that crosses to the Worker loses its status, so results travel as values.

@@ -169,7 +169,7 @@ test("the app's code reaches nothing", async () => {
   const response = await get(`/_fabric/forks/${id}/`, { cookie, authorization: "Bearer x" });
   assert.equal(response.headers.get("set-cookie"), null);
   assert.match(response.headers.get("content-security-policy"), /^sandbox/);
-  assert.deepEqual(await response.json(), { net: "none", given: ["store", "user", "mine"], cookie: null, auth: null });
+  assert.deepEqual(await response.json(), { net: "none", given: ["store", "user", "mine", "tell"], cookie: null, auth: null });
 });
 
 test("an agent can make forks and answer, but not publish", async () => {
@@ -238,6 +238,53 @@ test("a page that asks again gets nothing when nothing changed", async () => {
   assert.equal((await second.json()).running, false, "it stopped, so the answer is another one");
   await owner("pull", { id, action: "close", answer: "No" });
   assert.equal((await get(at, { "if-none-match": second.headers.get("etag") })).status, 200);
+});
+
+// A page that listens: what it heard, and a way to wait for the next one.
+const listen = (path, topics) => new Promise((resolve, reject) => {
+  const socket = new WebSocket(`${site.replace("http", "ws")}${path}?${new URLSearchParams(topics.map((topic) => ["topic", topic]))}`), heard = [], waiting = [];
+  socket.onmessage = ({ data }) => { const next = waiting.shift(); if (next) next(data); else heard.push(data); };
+  socket.onopen = () => resolve({
+    socket, heard,
+    next: () => (heard.length ? Promise.resolve(heard.shift()) : new Promise((resolve, reject) => { const late = setTimeout(() => reject(new Error("Nothing came")), 5000); waiting.push((data) => { clearTimeout(late); resolve(data); }); })),
+    closed: new Promise((resolve) => { socket.onclose = ({ code }) => resolve(code); }),
+  });
+  socket.onerror = () => reject(new Error("It didn't open"));
+});
+
+test("what the app tells reaches the pages that listen, and only those of the same copy", async () => {
+  assert.match(await (await get("/")).text(), /window\.fabric = \{/);
+  assert.equal((await get("/_fabric/listen?topic=plants")).status, 426);
+  for (const bad of [[], ["a b"], ["x".repeat(65)], Array.from({ length: 9 }, (_, i) => `t${i}`)]) await assert.rejects(listen("/_fabric/listen", bad), undefined, JSON.stringify(bad));
+  const page = await listen("/_fabric/listen", ["plants", "other"]), elsewhere = await listen("/_fabric/listen", ["weather"]);
+  assert.equal((await post("/plant", "")).status, 303);
+  assert.equal(await page.next(), '["plants",null]');
+  page.socket.send("ping");
+  assert.equal(await page.next(), "pong");
+
+  // A fork tells its own pages. What it sends too much of or too long fails there, and pages of a fork that stops are let go.
+  const code = `export default { async fetch(request, { tell }) { const { pathname, searchParams } = new URL(request.url);
+    if (pathname === "/tell") tell("plants", { words: searchParams.get("words") });
+    if (pathname === "/long") tell("plants", "x".repeat(3000));
+    if (pathname === "/many") for (let i = 0; i < 11; i++) tell("plants", i);
+    if (pathname === "/broken") { tell("plants", "before it failed"); throw new Error("No"); }
+    return new Response("ok"); } }`;
+  const { id } = JSON.parse((await tool("make_fork", { note: "Tells", base: 1, changes: [{ path: "app/index.js", new: code }] })).text), at = `/_fabric/forks/${id}`;
+  const visitor = await listen(`${at}/_fabric/listen`, ["plants"]);
+  assert.equal((await get(`${at}/tell?words=${encodeURIComponent("<b>é")}`)).status, 200);
+  assert.equal(await visitor.next(), '["plants",{"words":"<b>é"}]');
+  for (const path of ["long", "many", "broken"]) assert.equal((await get(`${at}/${path}`)).status, 500, path);
+  assert.deepEqual([page.heard, elsewhere.heard, visitor.heard], [[], [], []]);
+  assert.match((await get(`${at}/`)).headers.get("content-security-policy"), new RegExp(`connect-src [^;]*ws://localhost:${port}${at}/ `));
+  await owner("pull", { id, action: "stop" });
+  for (let i = 0; i < 50 && visitor.socket.readyState < WebSocket.CLOSING; i++) await new Promise((resolve) => setTimeout(resolve, 20)); // `wrangler dev` takes long to finish it.
+  assert.ok(visitor.socket.readyState >= WebSocket.CLOSING, "the pages of a fork that stopped are let go");
+  await assert.rejects(listen(`${at}/_fabric/listen`, ["plants"]));
+
+  // Pages only listen.
+  page.socket.send("hello");
+  assert.equal(await page.closed, 1008);
+  elsewhere.socket.close();
 });
 
 test("a request can't make the site unpack or read without end", async () => {

@@ -66,10 +66,10 @@ function fromApp(response: Response, { base, csp, banner = "", ticket = "", repo
   if (reports) {
     askForReports(made.headers, reports);
     // Blocks nothing. It tells the owner which other sites the app's pages load things from.
-    if (base === "/") { const { origin } = new URL(reports); made.headers.set("content-security-policy-report-only", `default-src ${origin} 'unsafe-inline' 'unsafe-eval' data: blob:${cspReports(reports)}`); }
+    if (base === "/") { const { origin } = new URL(reports); made.headers.set("content-security-policy-report-only", `default-src ${origin} ${asSocket(origin)} 'unsafe-inline' 'unsafe-eval' data: blob:${cspReports(reports)}`); }
   }
   return new HTMLRewriter()
-    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">${reports ? reportScript(reports) : ""}${ticket && withTicket(ticket)}`, { html: true }); } })
+    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">${reports ? reportScript(reports) : ""}${listenScript}${ticket && withTicket(ticket)}`, { html: true }); } })
     // A sandboxed page is of another origin than its own scripts, and then a browser says "Script error." and no more, unless it asks this way.
     .on("script[src]", { element(script) { if (reports && !script.hasAttribute("crossorigin") && !/^\s*([a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(script.getAttribute("src") ?? "")) script.setAttribute("crossorigin", "anonymous"); } })
     // Only in forms that this site answers. One that goes elsewhere would give the ticket away.
@@ -80,6 +80,14 @@ function fromApp(response: Response, { base, csp, banner = "", ticket = "", repo
 
 // Lets the page's own fetch() calls say who sends them, to this site only.
 const withTicket = (ticket: string) => `<script>{ const send = fetch; window.fetch = (to, options) => { const request = new Request(to, options); if (new URL(request.url).host === location.host) request.headers.set("${TICKET}", "${ticket}"); return send(request); }; }</script>`;
+
+// For pages that show what others do as it happens. A policy that allows https:// somewhere doesn't allow wss:// there.
+const listenScript = `<script>${SOURCE["kernel/browser/listen.js"]}</script>`;
+const asSocket = (address: string) => address.replace(/^http/, "ws");
+function listen(request: Request, url: URL, store: Store, place: string, sender: string): Response | Promise<Response> {
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return plain("Open this as a WebSocket, with ?topic=. In a page of the app, fabric.listen() does that\n", 426, { upgrade: "websocket" });
+  return store.fetch(new Request(`https://kernel/${place}${url.search}`, { headers: { upgrade: "websocket", "fabric-sender": sender } }));
+}
 
 const SANDBOX = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox";
 const preflight = () => new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE", "access-control-allow-headers": `content-type, ${TICKET}`, "access-control-max-age": "600" } });
@@ -112,7 +120,7 @@ async function runFork(request: Request, env: Env, url: URL, store: Store, id: s
   if (!response) return page("Not running", `<h1>Fork ${escape(id.slice(0, 8))} isn't running here</h1><p>The owner hasn't started this version of it. You can still <a href="/_fabric/try#change=${encodeURIComponent(id)}">open it in your own browser</a>.</p>`, { status: 404 });
   // A fork reaches its own addresses and nothing else, on this site or any other.
   const own = `${url.origin}${base}`, reports = reportsTo(request, env, url, `fork-${id}`, 0);
-  const csp = `sandbox allow-scripts allow-forms; default-src ${own} 'unsafe-inline' data: blob:; form-action ${own}; base-uri ${own}; frame-ancestors 'self'${reports ? `; connect-src ${own} ${reports} data: blob:${cspReports(reports)}` : ""}`;
+  const csp = `sandbox allow-scripts allow-forms; default-src ${own} 'unsafe-inline' data: blob:; form-action ${own}; base-uri ${own}; frame-ancestors 'self'; connect-src ${own} ${asSocket(own)}${reports ? ` ${reports}` : ""} data: blob:${reports ? cspReports(reports) : ""}`;
   return fromApp(response, { base, csp, reports, banner: `<p style="margin:0;padding:8px 16px;background:#ffd84d;color:#1a1a1a;font:16px/1.4 system-ui">This is fork ${escape(id.slice(0, 8))} of <b>${escape(url.host)}</b>, by someone else. Don't type anything private here.</p>` });
 }
 
@@ -175,6 +183,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   const forkFabric = /^\/_fabric\/forks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/_fabric(\/.*)?$/i.exec(url.pathname);
   if (forkFabric && (get || method === "POST" || method === "OPTIONS")) {
     const [, forkId, sub = ""] = forkFabric;
+    if (sub === "/listen") return listen(request, url, store, `fork-${forkId}`, sender);
     const pull = await store.pull(forkId);
     if (!pull || !pull.app) return missing();
     if (sub === "/inbox" || sub.startsWith("/inbox/")) {
@@ -320,6 +329,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
 
   // Other sites may read all of this, and send to it. Nobody is signed in here.
   if (method === "OPTIONS") return preflight();
+  if (area === "listen" && !first) return listen(request, url, store, "app", sender);
   if (area === "reports") return reports(request, env, url, store, first ?? "", rest, sender);
 
   if (!path && get) {
@@ -328,7 +338,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       app: `${url.origin}/`, version: String(id), protocol: PROTOCOL, source: `/_fabric/source/${id}`, data: `/_fabric/data/${id}`,
       pullRequests: "/_fabric/pull-requests", inbox: "/_fabric/inbox", fork: "/_fabric/fork", help: text,
       starterKit: {
-        git: "/_fabric/git", versions: "/_fabric/versions", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
+        git: "/_fabric/git", versions: "/_fabric/versions", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports", listen: "/_fabric/listen",
         account: "/_fabric/account", mcp: "/_fabric/mcp", agents: "/_fabric/agents/register", agentClaim: "/_fabric/agents/claim",
         agentPair: "/_fabric/agents/pair", skill: "/_fabric/source/live/skills/fabric/SKILL.md", agentsMd: "/_fabric/source/live/AGENTS.md",
         requireAccountToPublish: requireAccountToPublish(env),

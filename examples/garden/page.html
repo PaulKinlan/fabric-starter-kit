@@ -21,5 +21,13 @@
     <a href="/_fabric/changes">Changes and forks</a>
     <a href="https://fabric.stevekrouse.com/protocol">The Fabric protocol</a>
   </footer>
+  <script>
+    // Someone planted: show the new list, and leave the rest of the page as it is. The same when the connection opens, for what came before.
+    const show = async () => {
+      const page = new DOMParser().parseFromString(await (await fetch("./")).text(), "text/html");
+      document.querySelector("ul").replaceWith(page.querySelector("ul"));
+    };
+    fabric.listen("plants", show, show);
+  </script>
 </body>
 </html>
