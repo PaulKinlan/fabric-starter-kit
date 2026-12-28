@@ -73,6 +73,14 @@ npx wrangler deploy --name my-app
 npm run claim -- https://my-app.<your-subdomain>.workers.dev/
 ```
 
+To deploy a fork of another Fabric site instead, point `FORK_URL` at its pull record and pin the revision you reviewed — the fork's message prints both:
+
+```sh
+FORK_URL="https://<site>/_fabric/pull-requests/<id>?revision=<64 hex characters>" npm run deploy
+```
+
+The pull record is mutable, so an unpinned deploy refuses to build: pin the revision you read (or set `FORK_REVISION` to it), and the build fails if the record no longer carries it. It refuses redirects, runs `validate-app` on the fetched app before writing anything, and prints the SHA-256 of the `app/` files it embeds alongside the pinned revision.
+
 ## Live updates
 
 An app can show what others do as it happens. The server code says `tell("plants")`, and every open page that called `fabric.listen("plants", …)` hears it, on the live site and in forks. Try the garden in two windows. "Rules for `app/`" in AGENTS.md has the details.
