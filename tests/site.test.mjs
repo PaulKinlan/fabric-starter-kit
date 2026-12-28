@@ -92,13 +92,14 @@ const agentIn = async () => {
 let visitors = 0;
 const visitor = (name = `Vic ${++visitors} ${randomBytes(4).toString("hex")}`) => makeAccount(name);
 
-// A file as it is live now, and a merge that replaces it whole from the live version,
-// so it applies whatever ran before. Returns the version it made, for undo.
+// A file as it is live now, and a whole-file replacement published onto the live version,
+// so it applies whatever ran before. Returns the version it made, for undo. The owner's
+// publish takes no pull-request try, so the file stays under the twenty changes a day.
 const liveFile = async (path) => (await get(`/_fabric/source/live/${path}`)).text();
 const mergeWhole = async (path, turn) => {
-  const sent = await offer([{ path, new: turn(await liveFile(path)) }], "A test", await live());
-  assert.equal((await owner("pull", { id: sent.id, action: "merge", revision: (await pull(sent.id)).revision })).status, 303);
-  return Number((await (await fetch(sent.statusUrl)).json()).version);
+  const made = await post("/_fabric/admin/publish", { base: await live(), note: "A test", changes: [{ path, new: turn(await liveFile(path)) }] }, { cookie: await ownerIn(), origin: site });
+  assert.equal(made.status, 200);
+  return (await made.json()).version;
 };
 
 // How many people have an account, read off the owner page.
@@ -994,8 +995,12 @@ test("reports become groups that the owner and their agents see", async () => {
 });
 
 test("what a fork's server code logs and how it fails reach its author and the owner", async () => {
+  // Sent by a paired agent, since the day allows a site only so many anonymous changes and the file uses them elsewhere.
+  const me = await visitor();
+  const { claimCode } = await (await accountPost("claim-code", {}, { cookie: me.cookie })).json();
+  const { token } = await (await post("/_fabric/agents/claim", { claimCode, name: "reporter" }, { "content-type": "application/json" })).json();
   const code = `export default { fetch(request) { if (request.url.includes("/bad")) { console.error("About to fail", new Error("inner")); throw new TypeError("No such bed 12"); } return new Response("<head></head>ok", { headers: { "content-type": "text/html", "reporting-endpoints": 'default="https://evil.example/"', "fabric-said": "x" } }); } }`;
-  const { id, statusUrl } = await offer([{ path: "app/index.js", new: code }], "Fails", await live());
+  const { id, statusUrl } = await (await post("/_fabric/pull-requests", { note: "Fails", base: await live(), changes: [{ path: "app/index.js", new: code }] }, { authorization: `Bearer ${token}`, "content-type": "application/json" })).json();
   await owner("pull", { id, action: "run", revision: (await pull(id)).revision });
   const good = await get(`/_fabric/forks/${id}/`);
   assert.equal(good.headers.get("reporting-endpoints"), `default="${site}/_fabric/reports/fork-${id}/0"`);
