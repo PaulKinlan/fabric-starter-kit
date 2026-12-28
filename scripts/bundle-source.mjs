@@ -50,6 +50,7 @@ for (const path of files.filter((path) => path !== "kernel/source.ts" && !path.s
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 // The kernel keeps a file map as path -> sha256(text) (kernel/core.ts, kernel/store.ts) and hashes it exactly like this
 // (revisionOf, and codeOf over the app/ entries), so a deploy log line can be compared with what the kernel stores.
+/** @param {Record<string, string>} files */
 const revisionOf = (files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
 const REVISION_SHAPE = /^[0-9a-f]{64}$/i;
 if (process.env.FORK_URL) {

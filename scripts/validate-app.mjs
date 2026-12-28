@@ -340,6 +340,7 @@ const summarize = (target, checks, strict) => {
   return { ok, target, passed, warnings, failed, checks };
 };
 
+/** @returns {string} */
 export const formatReport = (report) => {
   const lines = report.checks.map((c) => `${c.level} ${c.message}${c.detail ? `: ${c.detail}` : ""}`);
   lines.push(
