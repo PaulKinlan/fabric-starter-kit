@@ -84,6 +84,11 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   const forkFabText = await (await get(`/_fabric/forks/${made.id}/_fabric`)).text();
   assert.match(forkFabText, /git clone /);
   assert.match(forkFabText, /If-None-Match/);
+  assert.match(
+    forkFabText,
+    new RegExp(`FORK_URL=${site}/_fabric/pull-requests/${made.id}\\?revision=[0-9a-f]{64}`),
+    "the fork message prints the deploy URL pinned to its revision",
+  );
   const forkManifest = await (await get(forkFabJson.source)).json();
   const forkIndexRes = await get(`${forkFabJson.source}/app/index.js`);
   const forkIndexBytes = Buffer.from(await forkIndexRes.arrayBuffer());
