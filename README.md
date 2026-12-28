@@ -19,8 +19,10 @@ It gives you a link where the app runs, without an account. When you want to kee
 To give your coding agent the Fabric workflow in any workspace (not just inside this repo):
 
 ```sh
-npx skills add PaulKinlan/fabric-starter-kit
+npx skills add PaulKinlan/fabric-starter-kit@7da700030801ed452397539c8ed49ead15f1f69c
 ```
+
+The full commit SHA makes the install reproducible instead of following the default branch. Review a newer commit before updating it.
 
 The skill lives at [`skills/fabric/SKILL.md`](skills/fabric/SKILL.md). `AGENTS.md` stays the single repo-internal reference.
 
@@ -91,8 +93,10 @@ npm run typecheck                                       # the kernel's TypeScrip
 npm run validate:app -- examples/garden                 # validate any app folder
 npm run check -- https://example.com/                   # live site protocol & security checks
 npm run check -- https://example.com/ --all-files --json
-npx --yes github:PaulKinlan/fabric-starter-kit          # run via npx in any project
-npx --yes github:PaulKinlan/fabric-starter-kit https://example.com/
+npx --yes github:PaulKinlan/fabric-starter-kit#7da700030801ed452397539c8ed49ead15f1f69c # run via npx in any project
+npx --yes github:PaulKinlan/fabric-starter-kit#7da700030801ed452397539c8ed49ead15f1f69c https://example.com/
 ```
+
+These pinned commands run the commit above, not newer code from the default branch.
 
 `npm test` runs the whole site on an empty database, including validator tests.
