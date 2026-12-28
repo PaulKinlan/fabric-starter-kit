@@ -4,6 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "bin": {
     "fabric-check": "./scripts/validate.mjs"
   },
@@ -17,7 +20,7 @@
     "test": "node --test tests/*.test.mjs",
     "pretest:site": "npm run bundle",
     "test:site": "node --test tests/site-*.test.mjs tests/owners.test.mjs tests/running.test.mjs tests/resource-limits.test.mjs",
-    "test:fast": "npm run typecheck && node --test tests/browser-files.test.mjs tests/core.test.mjs tests/fork-deploy.test.mjs tests/lint.test.mjs tests/notices.test.mjs tests/passkeys.test.mjs tests/readme.test.mjs tests/reports.test.mjs tests/scripts.test.mjs tests/validate.test.mjs tests/watch-dir.test.mjs",
+    "test:fast": "npm run typecheck && node --test tests/browser-files.test.mjs tests/core.test.mjs tests/fork-deploy.test.mjs tests/lint.test.mjs tests/notices.test.mjs tests/passkeys.test.mjs tests/readme.test.mjs tests/reports.test.mjs tests/scripts.test.mjs tests/toolchain.test.mjs tests/validate.test.mjs tests/watch-dir.test.mjs",
     "pretest:browser": "npm run bundle",
     "test:browser": "node --test tests/browser/pages.test.mjs",
     "lint": "biome lint --error-on-warnings .",

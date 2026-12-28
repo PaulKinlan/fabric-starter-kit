@@ -23,6 +23,7 @@
       ".editorconfig",
       ".gitignore",
       ".dev.vars.example",
+      ".nvmrc",
       "app-env.d.ts",
       "biome.json",
       "AGENTS.md",
