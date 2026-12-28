@@ -38,7 +38,9 @@ test("nothing that is published runs or copies the default branch", () => {
 test("the published docs carry no merge conflict markers", () => {
   // A marker that survives a merge renders as garbage in the README, and the site publishes it as its source.
   for (const path of ["README.md", "AGENTS.md", "skills/fabric/SKILL.md"]) {
-    for (const [number, line] of readFileSync(new URL(`../${path}`, import.meta.url), "utf8").split("\n").entries()) {
+    for (const [number, line] of readFileSync(new URL(`../${path}`, import.meta.url), "utf8")
+      .split("\n")
+      .entries()) {
       assert.doesNotMatch(line, /^(?:<{7} |={7}$|>{7} )/, `${path}:${number + 1}`);
     }
   }

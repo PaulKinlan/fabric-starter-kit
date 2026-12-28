@@ -22,7 +22,8 @@ env:
 
 jobs:
   check:
-    name: Check and test (Node ${{ matrix.node-version }})    runs-on: ubuntu-latest
+    name: Check and test (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false

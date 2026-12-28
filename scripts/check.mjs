@@ -20,7 +20,11 @@ if (args.length > 0) {
 // The rules for app/ answer in under a second, so they go first. test:fast makes the types and
 // the source bundle it needs itself, so this passes on a clean checkout.
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-for (const step of [["run", "check:app"], ["run", "test:fast"], ["run", "format:check"]]) {
+for (const step of [
+  ["run", "check:app"],
+  ["run", "test:fast"],
+  ["run", "format:check"],
+]) {
   const done = spawnSync(npm, step, { stdio: "inherit" });
   if (done.status !== 0) process.exit(done.status ?? 1);
 }
