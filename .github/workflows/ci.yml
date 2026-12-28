@@ -1,0 +1,59 @@
+# What AGENTS.md step 5 asks for by hand, on every pull request and push to main. Weekly, the lockfile again.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays at 06:17 UTC. An advisory can arrive without a change here.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to the same branch replaces the run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WRANGLER_SEND_METRICS: "false" # tests/site.test.mjs starts `wrangler dev`, which would otherwise ask about telemetry.
+
+jobs:
+  check:
+    name: Typecheck, validate and test (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22 is the oldest Node that wrangler declares, and lts/* the newest long-term support release.
+        node-version: ["22", "lts/*"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: node --test .github/tests/ci.test.mjs # This workflow and dependabot.yml, as text. Needs nothing installed.
+      - run: npm ci
+      - run: npm run typecheck # Makes the types and the source bundle it needs, so it passes on a clean checkout.
+      - run: npm run validate
+      - run: npm test
+
+  audit:
+    name: Audit the lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci --omit=dev # Only what runs on the site. Still fails when package.json and package-lock.json disagree.
+      - run: npm audit --omit=dev
+      # An advisory in a dev dependency is worth seeing, and not worth stopping a merge for.
+      - run: npm audit --package-lock-only
+        continue-on-error: true
