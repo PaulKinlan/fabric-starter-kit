@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["**", "!kernel/source.ts", "!worker-configuration.d.ts", "!package-lock.json", "!.wrangler"] },
+  "formatter": { "includes": ["**", "!**/*.md", "!**/*.svg"], "indentStyle": "space", "indentWidth": 2, "lineWidth": 160 },
+  "css": { "formatter": { "enabled": true } },
+  "html": { "formatter": { "enabled": true, "indentScriptAndStyle": true, "selfCloseVoidElements": "always" } },
+  "linter": {
+    "rules": {
+      "correctness": { "noUndeclaredVariables": "error" },
+      "suspicious": {
+        "noVar": "error",
+        "noExplicitAny": "off",
+        "noAssignInExpressions": "off",
+        "noControlCharactersInRegex": "off",
+        "noShadowRestrictedNames": "off"
+      },
+      "style": { "noNonNullAssertion": "off", "noDescendingSpecificity": "off", "useTemplate": "off" },
+      "a11y": { "noSvgWithoutTitle": "off" },
+      "complexity": { "noImportantStyles": "off" }
+    }
+  },
+  "overrides": [
+    { "includes": ["**/*.ts"], "linter": { "rules": { "correctness": { "noUndeclaredVariables": "off" } } } },
+    {
+      "includes": ["app/**", "examples/**"],
+      "javascript": { "globals": ["fabric"] },
+      "linter": {
+        "rules": {
+          "suspicious": { "noDocumentCookie": "error" },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "localStorage": "App pages are sandboxed: there is no localStorage. Keep state in store.",
+                  "sessionStorage": "App pages are sandboxed: there is no sessionStorage. Keep state in store.",
+                  "indexedDB": "App pages are sandboxed: there is no indexedDB. Keep state in store."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

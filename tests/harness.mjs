@@ -83,7 +83,7 @@ async function start({ vars = {}, app = "examples/garden", folder = mkdtempSync(
       }
   };
   process.once("exit", stop);
-  for (const deadline = Date.now() + 90_000; Date.now() < deadline && ended === null;) {
+  for (const deadline = Date.now() + 90_000; Date.now() < deadline && ended === null; ) {
     if (
       await fetch(`${site}/_fabric`, { signal: AbortSignal.timeout(5000) }).then(
         (answer) => answer.ok,
