@@ -1,0 +1,29 @@
+# Dependabot opens pull requests for new versions. CI, in workflows/ci.yml, runs the checks on each of them.
+version: 2
+updates:
+  # The runtime WebAuthn stack and the toolchain (wrangler, typescript), from package-lock.json.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # A release that gets pulled is usually pulled within days. Wait longer than that.
+    cooldown:
+      default-days: 7
+    # Minor and patch updates come together. A major of the runtime stack, or of the toolchain, gets a pull request of its own.
+    groups:
+      runtime:
+        dependency-type: production
+        update-types: [minor, patch]
+      toolchain:
+        dependency-type: development
+        update-types: [minor, patch]
+
+  # The actions ci.yml uses, pinned to commits there. Dependabot moves each commit and the version comment beside it.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
