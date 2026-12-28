@@ -54,5 +54,7 @@ test("CI runs the checks AGENTS.md names on pull requests and pushes to main, an
   assert.match(ci, /^on:[\s\S]*?\bpull_request:/m, `${name}: not on pull requests`);
   assert.match(ci, /^on:[\s\S]*?\bpush:[\s\S]*?\bbranches:\s*\[[^\]]*\bmain\b/m, `${name}: not on pushes to main`);
   assert.match(ci, /^on:[\s\S]*?\bschedule:/m, `${name}: no scheduled run, so a new advisory in an unchanged lockfile is never seen`);
-  for (const command of ["npm ci", "npm run typecheck", "npm test", "npm run validate", "npm audit --omit=dev"]) assert.ok(ci.includes(command), `${name}: ${command}`);
+  // npm run check is the one documented path: AGENTS.md step 5 names exactly what runs here.
+  for (const command of ["npm ci", "npm run check", "npm test", "npm audit --omit=dev"]) assert.ok(ci.includes(command), `${name}: ${command}`);
+  assert.doesNotMatch(ci, /\bnpm run (?:validate|typecheck)\b/, `${name}: run npm run check, the one documented path, not its parts`);
 });

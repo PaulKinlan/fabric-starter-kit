@@ -112,6 +112,33 @@ test("the checks run from a folder with a space and through a link, and say what
   }
 });
 
+test("the script names say what they check: check looks here, check:site at a live site", () => {
+  const s = packageJson.scripts;
+  // check is the one local path. It runs a script of its own, so it can refuse an address instead of ignoring it.
+  assert.equal(s.check, "node scripts/check.mjs");
+  assert.equal(s["check:app"], "node scripts/validate-app.mjs");
+  assert.equal(s["check:site"], "node scripts/check-site.mjs");
+  // The old names stay, as pass-throughs, so every command has one home.
+  assert.equal(s.validate, "node scripts/validate.mjs"); // also the bin: fabric-check entry
+  assert.equal(s["validate:app"], "npm run check:app");
+  assert.equal(s["validate:site"], "npm run check:site");
+  // What check runs has to be made of names this file just proved are there.
+  const gate = readFileSync("scripts/check.mjs", "utf8");
+  for (const step of ["check:app", "test:fast"]) assert.ok(gate.includes(`"run", "${step}"`), `scripts/check.mjs runs npm run ${step}`);
+});
+
+test("check takes no address and no other argument, and says where each belongs", (t) => {
+  const at = folder(t);
+  cpSync("scripts", join(at, "scripts"), { recursive: true });
+  const withAddress = run([join(at, "scripts/check.mjs"), "https://example.com/"]);
+  assert.notEqual(withAddress.status, 0);
+  assert.match(withAddress.stderr, /check:site/);
+  assert.match(withAddress.stderr, /https:\/\/example\.com\//);
+  const withFlag = run([join(at, "scripts/check.mjs"), "--json"]);
+  assert.notEqual(withFlag.status, 0);
+  assert.match(withFlag.stderr, /takes no arguments/);
+});
+
 test("each test file is in one of the two test commands", () => {
   const inside = (name) => packageJson.scripts[name].match(/tests\/\S+\.test\.mjs/g);
   const fast = inside("test:fast"), site = inside("test:site"), all = readdirSync("tests").filter((name) => name.endsWith(".test.mjs")).map((name) => `tests/${name}`);
