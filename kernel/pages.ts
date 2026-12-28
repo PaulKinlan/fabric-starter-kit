@@ -7,9 +7,21 @@ export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
 export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const when = (at: number) => `<time>${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
 
-const NAV = [["/", "Back to the app", "-"], ["/_fabric/try", "Try a change"], ["/_fabric/fork", "Fork / Deploy", "Fork this app"], ["/_fabric/changes", "Changes"], ["/_fabric/forks", "Forks"], ["/_fabric/account", "Your account"], ["/_fabric/admin", "Owner"]];
+const NAV = [
+  ["/", "Back to the app", "-"],
+  ["/_fabric/try", "Try a change"],
+  ["/_fabric/fork", "Fork / Deploy", "Fork this app"],
+  ["/_fabric/changes", "Changes"],
+  ["/_fabric/forks", "Forks"],
+  ["/_fabric/account", "Your account"],
+  ["/_fabric/admin", "Owner"],
+];
 
-export function page(title: string, body: string, options: { status?: number; script?: string; connect?: string; headers?: HeadersInit; open?: boolean } = {}): Response {
+export function page(
+  title: string,
+  body: string,
+  options: { status?: number; script?: string; connect?: string; headers?: HeadersInit; open?: boolean } = {},
+): Response {
   const headers = new Headers(options.headers);
   headers.set("content-type", "text/html; charset=utf-8");
   headers.set("cache-control", "no-store");
@@ -17,8 +29,12 @@ export function page(title: string, body: string, options: { status?: number; sc
   if (options.open) headers.set("access-control-allow-origin", "*"); // Only for what looks the same to everyone.
   headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
   headers.set("cross-origin-opener-policy", "same-origin-allow-popups"); // A page of the app that opens this one gets no hold of it.
-  headers.set("content-security-policy", `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${options.connect ? ` ${options.connect}` : ""}; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
-  return new Response(`<!doctype html>
+  headers.set(
+    "content-security-policy",
+    `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${options.connect ? ` ${options.connect}` : ""}; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+  );
+  return new Response(
+    `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -38,7 +54,9 @@ ${options.script ? `<script type="module" src="/_fabric/browser/${options.script
 ${body}
 </main>
 </body>
-</html>`, { status: options.status ?? 200, headers });
+</html>`,
+    { status: options.status ?? 200, headers },
+  );
 }
 
 const privacy = `<ul>
@@ -56,43 +74,92 @@ const state = (pull: Pull) => (pull.status === "merged" ? `merged in version ${p
 const title = (note: string) => escape(note.trim().split("\n")[0].slice(0, 120) || "No note");
 
 const shortId = (id: string) => id.slice(0, 8);
-export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes", `<h1>Changes and forks</h1>
+export const changesPage = (pulls: Pull[], versions: Version[]) =>
+  page(
+    "Changes",
+    `<h1>Changes and forks</h1>
 <p>Anyone can offer a change. Each one is also a fork: open it in your browser without asking anyone. If the owner agrees, it runs here with data of its own.</p>
 <ul class="list">${pulls.map((pull) => `<li><a href="/_fabric/changes/${escape(pull.id)}">#${escape(shortId(pull.id))} ${title(pull.note)}</a> <span>${escape(pull.by)}${pull.verified ? " (verified)" : ""}, ${state(pull)}${pull.running ? ", running" : ""}</span></li>`).join("") || "<li>Nobody has offered a change yet.</li>"}</ul>
 <h2>Versions</h2>
 <p>This app keeps its own history. To take all of it with you: <code>git clone</code> this site's address.</p>
-<ul class="list">${versions.map((version) => `<li><a href="/_fabric/versions/${version.id}">${version.id}. ${escape(version.note)}</a> <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`, { open: true });
+<ul class="list">${versions.map((version) => `<li><a href="/_fabric/versions/${version.id}">${version.id}. ${escape(version.note)}</a> <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`,
+    { open: true },
+  );
 
-export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
+export const forksPage = (forks: Pull[]) =>
+  page(
+    "Forks",
+    `<h1>Apps made from this one</h1>
 <p>Open any fork fullscreen or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Deploy</a>. Strangers made these, so don't type anything private there.</p>
-<ul class="cloths">${forks.filter((fork) => fork.status !== "closed").map((fork) => `<li><a href="/_fabric/run/${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/try#change=${encodeURIComponent(fork.id)}">edit</a> · <a href="/_fabric/changes/${escape(fork.id)}">code</a> · <a href="/_fabric/fork?from=${escape(fork.id)}">deploy</a></span></li>`).join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`}</ul>`, { script: "weave.js", open: true });
+<ul class="cloths">${
+      forks
+        .filter((fork) => fork.status !== "closed")
+        .map(
+          (fork) =>
+            `<li><a href="/_fabric/run/${encodeURIComponent(fork.id)}"><canvas data-weave="${title(fork.note)}" aria-hidden="true"></canvas>${title(fork.note)}</a> <span>${when(fork.at)}, ${fork.verified ? `${escape(fork.by)} (verified), ` : ""}<a href="/_fabric/try#change=${encodeURIComponent(fork.id)}">edit</a> · <a href="/_fabric/changes/${escape(fork.id)}">code</a> · <a href="/_fabric/fork?from=${escape(fork.id)}">deploy</a></span></li>`,
+        )
+        .join("") || `<li class="none">Nobody has made one yet. <a href="/">Make the first</a>.</li>`
+    }</ul>`,
+    { script: "weave.js", open: true },
+  );
 
-const diffs = (diff: Record<string, string>) => Object.entries(diff).map(([path, text]) => `<h3><code>${escape(path)}</code></h3><pre>${text.split("\n").map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`).join("\n")}</pre>`).join("");
+const diffs = (diff: Record<string, string>) =>
+  Object.entries(diff)
+    .map(
+      ([path, text]) =>
+        `<h3><code>${escape(path)}</code></h3><pre>${text
+          .split("\n")
+          .map((line) => `<span class="${line[0] === "+" ? "added" : line[0] === "-" ? "removed" : ""}">${escape(line)}</span>`)
+          .join("\n")}</pre>`,
+    )
+    .join("");
 
 // On the owner page a long diff waits behind a line, so that the next request is in sight.
 const code = (diff: Record<string, string>) => {
-  const paths = Object.keys(diff), lines = Object.values(diff).join("\n").split("\n").length;
-  return paths.length ? `<details class="code"${lines <= 30 ? " open" : ""}><summary>The code: ${paths.length === 1 ? escape(paths[0]) : `${paths.length} files`}</summary>${diffs(diff)}</details>` : "";
+  const paths = Object.keys(diff),
+    lines = Object.values(diff).join("\n").split("\n").length;
+  return paths.length
+    ? `<details class="code"${lines <= 30 ? " open" : ""}><summary>The code: ${paths.length === 1 ? escape(paths[0]) : `${paths.length} files`}</summary>${diffs(diff)}</details>`
+    : "";
 };
 const rest = (note: string) => (note.trim().includes("\n") || note.trim().length > 120 ? `<div class="words">${escape(note.trim())}</div>` : "");
 
-export const changePage = (pull: Pull & { diff: Record<string, string> }, origin = "") => page(`Change ${shortId(pull.id)}`, `<h1>#${escape(shortId(pull.id))} ${title(pull.note)}</h1>
+export const changePage = (pull: Pull & { diff: Record<string, string> }, origin = "") =>
+  page(
+    `Change ${shortId(pull.id)}`,
+    `<h1>#${escape(shortId(pull.id))} ${title(pull.note)}</h1>
 <p>${state(pull)}. From ${escape(pull.by)}${pull.verified ? " (verified)" : " (unverified)"}, ${when(pull.at)}, for version ${pull.base}.</p>
 ${pull.answer ? `<blockquote>${escape(pull.answer)}</blockquote>` : ""}
 ${rest(pull.note)}
-${pull.words ? "" : `<p class="actions"><a class="button main" href="/_fabric/run/${escape(pull.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Fork &amp; edit in browser</a> <a class="button quiet" href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>${pull.running ? ` <a class="button quiet" href="/_fabric/forks/${escape(pull.id)}/">Open server fork</a>` : ""}</p>
+${
+  pull.words
+    ? ""
+    : `<p class="actions"><a class="button main" href="/_fabric/run/${escape(pull.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Fork &amp; edit in browser</a> <a class="button quiet" href="/_fabric/fork?from=${escape(pull.id)}">Clone / Deploy</a>${pull.running ? ` <a class="button quiet" href="/_fabric/forks/${escape(pull.id)}/">Open server fork</a>` : ""}</p>
 <p>Clone this fork with Git:</p><pre>git clone ${escape(origin)}/_fabric/git/forks/${escape(pull.id)}</pre>
 <p>Fabric discovery: <a href="/_fabric/forks/${escape(pull.id)}/_fabric">/_fabric/forks/${escape(pull.id)}/_fabric</a> · Message this fork's owner: <code>POST ${escape(origin)}/_fabric/forks/${escape(pull.id)}/_fabric/inbox</code></p>
-${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
-${diffs(pull.diff)}`, { open: true });
+${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`
+}
+${diffs(pull.diff)}`,
+    { open: true },
+  );
 
-export const versionPage = (version: VersionDetail, live: number) => page(`Version ${version.id}`, `<h1>Version ${version.id}</h1>
+export const versionPage = (version: VersionDetail, live: number) =>
+  page(
+    `Version ${version.id}`,
+    `<h1>Version ${version.id}</h1>
 <p>${escape(version.note)}. By ${escape(version.by)}, ${when(version.at)}.${version.id === live ? " This is the live version." : ""}</p>
 <p class="actions"><a class="button main" href="/_fabric/try#version=${version.id}">Run it in your browser</a>${version.id > 1 ? ` <a class="button quiet" href="/_fabric/versions/${version.id - 1}">Version ${version.id - 1}</a>` : ""}${version.id < live ? ` <a class="button quiet" href="/_fabric/versions/${version.id + 1}">Version ${version.id + 1}</a>` : ""} <a class="button quiet" href="/_fabric/changes">All versions</a></p>
-${version.id === 1 ? "<p>This is where the history starts.</p>" : `<h2>What it changed</h2>${diffs(version.diff) || "<p>No files.</p>"}`}`, { open: true });
+${version.id === 1 ? "<p>This is where the history starts.</p>" : `<h2>What it changed</h2>${diffs(version.diff) || "<p>No files.</p>"}`}`,
+    { open: true },
+  );
 
-export const reportsPage = (on: boolean, asked: boolean, off: boolean) => page("What pages report", `<h1>What pages report</h1>
-${on ? `<p>Pages on this site, and forks that run on it, tell the owner when something goes wrong and how fast they were.</p>
+export const reportsPage = (on: boolean, asked: boolean, off: boolean) =>
+  page(
+    "What pages report",
+    `<h1>What pages report</h1>
+${
+  on
+    ? `<p>Pages on this site, and forks that run on it, tell the owner when something goes wrong and how fast they were.</p>
 <ul>
 <li>Errors in a page, crashes, and things that the browser blocked or warned about: the words of the error, where in the code it was, and which page it was on.</li>
 <li>How long the page took to load and to answer a tap.</li>
@@ -102,33 +169,73 @@ ${on ? `<p>Pages on this site, and forks that run on it, tell the owner when som
 <p>The owner and their agents can read this. Whoever made a fork can read what comes from that fork.</p>
 <p>An app that runs only inside your browser, from <a href="/_fabric/forks">Forks</a>, sends nothing by itself. If it breaks, you see the words first, and choose.</p>
 <h2>Your choice</h2>
-${asked ? "<p>Your browser asks sites not to share data about you (Global Privacy Control), so your pages report nothing.</p>" : `<form method="post" action="/_fabric/reports/choice"><p>${off ? "This browser reports nothing." : "This browser reports."}</p><button name="reports" value="${off ? "on" : "off"}">${off ? "Report again" : "Report nothing from this browser"}</button></form>`}` : "<p>Nothing. The owner turned it off.</p>"}`, { open: true });
+${asked ? "<p>Your browser asks sites not to share data about you (Global Privacy Control), so your pages report nothing.</p>" : `<form method="post" action="/_fabric/reports/choice"><p>${off ? "This browser reports nothing." : "This browser reports."}</p><button name="reports" value="${off ? "on" : "off"}">${off ? "Report again" : "Report nothing from this browser"}</button></form>`}`
+    : "<p>Nothing. The owner turned it off.</p>"
+}`,
+    { open: true },
+  );
 
 const placeName = (place: string) => (place === "app" ? "The app" : place === "kernel" ? "The kernel's own pages" : `Fork ${place.slice("fork-".length)}`);
-const KINDS: Record<string, string> = { "server-error": "failed on the server", "server-log": "logged by the server code", "server-warning": "warned by the server code", error: "error in the page", "unhandled-rejection": "failed promise in the page", "load-error": "didn't load", "csp-violation": "security policy", crash: "crash", "tab-died": "crash", deprecation: "outdated code", intervention: "stopped by the browser", "slow-frame": "slow", told: "sent by a visitor" };
-const problemItem = (problem: ProblemGroup) => `<details><summary>${escape(problem.message)} <span>${escape(KINDS[problem.type] ?? problem.type)}, ${problem.count === 1 ? "once" : `${problem.count} times`}, last ${when(problem.last)}</span></summary>
+const KINDS: Record<string, string> = {
+  "server-error": "failed on the server",
+  "server-log": "logged by the server code",
+  "server-warning": "warned by the server code",
+  error: "error in the page",
+  "unhandled-rejection": "failed promise in the page",
+  "load-error": "didn't load",
+  "csp-violation": "security policy",
+  crash: "crash",
+  "tab-died": "crash",
+  deprecation: "outdated code",
+  intervention: "stopped by the browser",
+  "slow-frame": "slow",
+  told: "sent by a visitor",
+};
+const problemItem = (
+  problem: ProblemGroup,
+) => `<details><summary>${escape(problem.message)} <span>${escape(KINDS[problem.type] ?? problem.type)}, ${problem.count === 1 ? "once" : `${problem.count} times`}, last ${when(problem.last)}</span></summary>
 <p>${problem.lastVersion ? `Since version ${problem.firstVersion}${problem.lastVersion > problem.firstVersion ? `, last in version ${problem.lastVersion}` : ""}. ` : ""}${problem.page ? `On <code>${escape(problem.page)}</code>. ` : ""}${escape(problem.browser)}</p>
 ${problem.stack ? `<pre>${escape(problem.stack)}</pre>` : ""}
 <form method="post" action="/_fabric/admin/problem-clear">${button("key", escape(problem.key), "Clear it")}</form></details>`;
 const speedTable = (speed: Health["speed"]) => {
-  const versions = [...new Set(speed.map(({ version }) => version))].slice(0, 5), metrics = Object.entries(METRICS).filter(([metric]) => speed.some((one) => one.metric === metric));
-  return `<div class="wide"><table><thead><tr><th>${versions[0] ? "Version" : ""}</th>${metrics.map(([, { name }]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${versions.map((version) => `<tr><th>${version || "All"}</th>${metrics.map(([metric, { good }]) => {
-    const one = speed.find((some) => some.version === version && some.metric === metric);
-    return one ? `<td${one.p75 > good ? ' class="removed"' : ""}>${metric === "CLS" ? one.p75.toFixed(2) : `${one.p75} ms`}${one.p75 > good ? " (slow)" : ""} <span>${one.visits}×</span></td>` : "<td></td>";
-  }).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const versions = [...new Set(speed.map(({ version }) => version))].slice(0, 5),
+    metrics = Object.entries(METRICS).filter(([metric]) => speed.some((one) => one.metric === metric));
+  return `<div class="wide"><table><thead><tr><th>${versions[0] ? "Version" : ""}</th>${metrics.map(([, { name }]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${versions
+    .map(
+      (version) =>
+        `<tr><th>${version || "All"}</th>${metrics
+          .map(([metric, { good }]) => {
+            const one = speed.find((some) => some.version === version && some.metric === metric);
+            return one
+              ? `<td${one.p75 > good ? ' class="removed"' : ""}>${metric === "CLS" ? one.p75.toFixed(2) : `${one.p75} ms`}${one.p75 > good ? " (slow)" : ""} <span>${one.visits}×</span></td>`
+              : "<td></td>";
+          })
+          .join("")}</tr>`,
+    )
+    .join("")}</tbody></table></div>`;
 };
 const healthSection = ({ problems, speed }: Health) => {
   const places = [...new Set([...problems, ...speed].map(({ place }) => place))].sort((a, b) => Number(b === "app") - Number(a === "app") || (a < b ? -1 : 1));
-  return places.map((place) => {
-    const wrong = problems.filter((problem) => problem.place === place), fast = speed.filter((one) => one.place === place);
-    const body = `${wrong.map(problemItem).join("") || "<p>No problems in the last 30 days.</p>"}${fast.length ? speedTable(fast) : ""}`;
-    return place === "app" ? `<h3>${placeName(place)}</h3>${body}` : `<details class="place"><summary>${placeName(place)} <span>${wrong.length === 1 ? "1 problem" : `${wrong.length} problems`}</span></summary>${body}</details>`;
-  }).join("") || "<p>Nothing yet.</p>";
+  return (
+    places
+      .map((place) => {
+        const wrong = problems.filter((problem) => problem.place === place),
+          fast = speed.filter((one) => one.place === place);
+        const body = `${wrong.map(problemItem).join("") || "<p>No problems in the last 30 days.</p>"}${fast.length ? speedTable(fast) : ""}`;
+        return place === "app"
+          ? `<h3>${placeName(place)}</h3>${body}`
+          : `<details class="place"><summary>${placeName(place)} <span>${wrong.length === 1 ? "1 problem" : `${wrong.length} problems`}</span></summary>${body}</details>`;
+      })
+      .join("") || "<p>Nothing yet.</p>"
+  );
 };
 
-const button = (name: string, value: string, label: string, kind = "") => `<button name="${name}" value="${value}"${kind && ` class="${kind}"`}>${label}</button>`;
+const button = (name: string, value: string, label: string, kind = "") =>
+  `<button name="${name}" value="${value}"${kind && ` class="${kind}"`}>${label}</button>`;
 
-const review = (pull: Review) => `<details${pull.status === "open" && pull.kind === "pull" ? " open" : ""}><summary>#${escape(shortId(pull.id))} ${title(pull.note)} <span>${escape(pull.by)}${pull.verified ? " (verified)" : ""}, ${state(pull)}${pull.running ? ", running" : ""}</span></summary>
+const review = (
+  pull: Review,
+) => `<details${pull.status === "open" && pull.kind === "pull" ? " open" : ""}><summary>#${escape(shortId(pull.id))} ${title(pull.note)} <span>${escape(pull.by)}${pull.verified ? " (verified)" : ""}, ${state(pull)}${pull.running ? ", running" : ""}</span></summary>
 ${rest(pull.note)}
 ${pull.deployOnly.length ? `<p>${escape(pull.deployOnly.join(", "))} can only change with a deploy. Take the change into your repository, then mark this as accepted.</p>` : ""}
 ${pull.words ? "" : `<p><a href="/_fabric/try#change=${encodeURIComponent(pull.id)}">Open it in your browser</a>${pull.running ? `, or <a href="/_fabric/forks/${escape(pull.id)}/">as it runs here</a>` : ""}</p>`}
@@ -142,33 +249,80 @@ const noticesSection = (hooks: HookInfo[], hasFeed: boolean) => `<h3>Send them s
 <p>For Slack, Discord or Google Chat, make an incoming webhook there and paste its address. Any other address gets JSON.</p>
 <ul class="list">${hooks.map((hook) => `<li><div><strong>${escape(hook.host)}</strong> <span>ends in <code>${escape(hook.end)}</code>, ${hook.kinds.map((kind) => NOTICES[kind][1]).join(", ")}${hook.sent ? `, last sent ${when(hook.sent)}` : ""}</span>${hook.wrong ? `<p class="removed">${escape(hook.wrong)}. ${hook.paused ? "It stopped trying. Send a test to start it again." : "It will try again."}</p>` : ""}</div> <div class="actions"><form method="post" action="/_fabric/admin/hook-test">${button("id", hook.id, "Send a test")}</form> <form method="post" action="/_fabric/admin/hook-remove">${button("id", hook.id, "Remove", "quiet")}</form></div></li>`).join("")}</ul>
 <form method="post" action="/_fabric/admin/hook"><label>Webhook address<input type="url" name="address" required maxlength="1000" autocomplete="off" spellcheck="false" placeholder="https://"></label>
-${Object.entries(NOTICES).map(([kind, [, many]]) => `<label class="check"><input type="checkbox" name="kind" value="${kind}" checked> New ${many}</label>`).join("")}<button class="main">Add it and send a test</button></form>
+${Object.entries(NOTICES)
+  .map(([kind, [, many]]) => `<label class="check"><input type="checkbox" name="kind" value="${kind}" checked> New ${many}</label>`)
+  .join("")}<button class="main">Add it and send a test</button></form>
 <h3>Or read them in a feed reader</h3>
 <p>${hasFeed ? "The feed is on. Its address was shown once. If it got lost, or someone else has it, make a new one, and the old one stops." : "You get a private address for your feed reader. Whoever has it can read the feed."}</p>
 <div class="actions"><form method="post" action="/_fabric/admin/feed"><button>${hasFeed ? "Make a new address" : "Make a feed address"}</button></form>${hasFeed ? ` <form method="post" action="/_fabric/admin/feed-remove"><button class="quiet">Turn it off</button></form>` : ""}</div>`;
 
 export interface AdminView {
-  who: Who; access: boolean; host: string; legacyRpID: string | null; ownerPasskeys: AccountPasskeyInfo[]; ownerAccountIds: string[]; legacyAccountCount: number; done: string; pulls: Review[]; forks: Review[]; versions: Version[];
-  inbox: { conversation: string; waiting: boolean; messages: Message[] }[]; agents: { id: string; name: string; at: number }[]; accounts: { id: string; name: string; at: number }[]; people: number; health: Health; hooks: HookInfo[]; hasFeed: boolean;
+  who: Who;
+  access: boolean;
+  host: string;
+  legacyRpID: string | null;
+  ownerPasskeys: AccountPasskeyInfo[];
+  ownerAccountIds: string[];
+  legacyAccountCount: number;
+  done: string;
+  pulls: Review[];
+  forks: Review[];
+  versions: Version[];
+  inbox: { conversation: string; waiting: boolean; messages: Message[] }[];
+  agents: { id: string; name: string; at: number }[];
+  accounts: { id: string; name: string; at: number }[];
+  people: number;
+  health: Health;
+  hooks: HookInfo[];
+  hasFeed: boolean;
 }
 const section = (id: string, name: string, body: string, intro = "") => `<section id="${id}" class="panel"><h2>${name}</h2>${intro && `<p>${intro}</p>`}
 ${body}</section>`;
 
-export const adminPage = ({ who, access, host, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done, pulls, forks, versions, inbox, agents, accounts, people, health, hooks, hasFeed }: AdminView) => {
+export const adminPage = ({
+  who,
+  access,
+  host,
+  legacyRpID,
+  ownerPasskeys,
+  ownerAccountIds,
+  legacyAccountCount,
+  done,
+  pulls,
+  forks,
+  versions,
+  inbox,
+  agents,
+  accounts,
+  people,
+  health,
+  hooks,
+  hasFeed,
+}: AdminView) => {
   const ownerSet = new Set(ownerAccountIds);
-  const open = pulls.filter(({ status }) => status === "open").length, waiting = inbox.filter((one) => one.waiting).length, wrong = health.problems.filter(({ place }) => place === "app").length;
+  const open = pulls.filter(({ status }) => status === "open").length,
+    waiting = inbox.filter((one) => one.waiting).length,
+    wrong = health.problems.filter(({ place }) => place === "app").length;
   const hasNativeOwnerPasskey = ownerPasskeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host);
   const ownerNeedsMigration = Boolean(!access && legacyRpID && !hasNativeOwnerPasskey);
-  const jump = ([to, name, n, calls]: [string, string, number, boolean?]) => `<li><a href="#${to}">${name} <b${calls && n ? ' class="calls"' : ""}>${n}</b></a></li>`;
-  const ownerPasskeysSection = access ? "" : section("passkeys", "Passkeys", `${ownerNeedsMigration ? `<p id="owner-migrate-banner" class="done">You signed in with a legacy passkey from <code>${escape(legacyRpID)}</code>. Add a native passkey for <code>${escape(host)}</code> below so this site no longer depends on the old domain.</p>` : ""}
+  const jump = ([to, name, n, calls]: [string, string, number, boolean?]) =>
+    `<li><a href="#${to}">${name} <b${calls && n ? ' class="calls"' : ""}>${n}</b></a></li>`;
+  const ownerPasskeysSection = access
+    ? ""
+    : section(
+        "passkeys",
+        "Passkeys",
+        `${ownerNeedsMigration ? `<p id="owner-migrate-banner" class="done">You signed in with a legacy passkey from <code>${escape(legacyRpID)}</code>. Add a native passkey for <code>${escape(host)}</code> below so this site no longer depends on the old domain.</p>` : ""}
 <p id="owner-passkey-summary">${ownerPasskeys.length <= 1 ? "You have one owner passkey. Add another before removing an old one so you never lock yourself out." : `You have ${ownerPasskeys.length} owner passkeys.`}</p>
 <p id="owner-passkey-problem" role="alert"></p>
 <p id="owner-passkey-status" role="status"></p>
-<ul class="list" id="owner-passkey-list" data-host="${escape(host)}" data-legacy-rpid="${escape(legacyRpID ?? "")}">${ownerPasskeys.map((pk, i) => {
-  const effectiveRp = pk.rpId || legacyRpID || host;
-  const isLegacy = Boolean(legacyRpID && effectiveRp !== host);
-  return `<li><div><strong>${escape(pk.label || `Owner passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code> · <code>${escape(effectiveRp)}</code>${isLegacy ? " (legacy)" : ""}${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-owner-passkey="${escape(pk.id)}"${ownerPasskeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`;
-}).join("")}</ul>
+<ul class="list" id="owner-passkey-list" data-host="${escape(host)}" data-legacy-rpid="${escape(legacyRpID ?? "")}">${ownerPasskeys
+          .map((pk, i) => {
+            const effectiveRp = pk.rpId || legacyRpID || host;
+            const isLegacy = Boolean(legacyRpID && effectiveRp !== host);
+            return `<li><div><strong>${escape(pk.label || `Owner passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code> · <code>${escape(effectiveRp)}</code>${isLegacy ? " (legacy)" : ""}${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-owner-passkey="${escape(pk.id)}"${ownerPasskeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`;
+          })
+          .join("")}</ul>
 <label>Device name (optional)<input id="owner-passkey-label" name="label" maxlength="48" autocomplete="off" placeholder="e.g. Laptop or YubiKey"></label>
 <p class="actions"><button id="owner-add-passkey" class="main" type="button">Add a passkey for ${escape(host)}</button></p>
 ${legacyRpID ? `<p id="owner-legacy-count">${legacyAccountCount === 0 ? `All visitor accounts have a native passkey for <code>${escape(host)}</code>.` : `${legacyAccountCount} ${legacyAccountCount === 1 ? "account still only has" : "accounts still only have"} a legacy passkey from <code>${escape(legacyRpID)}</code>.`} Once you and your users have native passkeys for <code>${escape(host)}</code>, remove <code>PASSKEY_HOME</code> and <code>ADDRESSES</code> from Cloudflare Worker settings.</p>` : ""}
@@ -179,62 +333,148 @@ ${legacyRpID ? `<p id="owner-legacy-count">${legacyAccountCount === 0 ? `All vis
 <li>Sign in at <code>https://&lt;new-domain&gt;/_fabric/admin</code> with your existing passkey, then add a native passkey for <code>&lt;new-domain&gt;</code> here (it covers both <code>/_fabric/admin</code> and <code>/_fabric/account</code>).</li>
 <li>Once migrated, remove <code>PASSKEY_HOME</code> and <code>ADDRESSES</code> so the site no longer depends on <code>${escape(host)}</code>.</li>
 </ol>
-</details>`, `Manage passkeys for signing in at <code>/_fabric/admin</code>.`);
-  return page("Owner", `<div class="top"><h1>Owner</h1>
+</details>`,
+        `Manage passkeys for signing in at <code>/_fabric/admin</code>.`,
+      );
+  return page(
+    "Owner",
+    `<div class="top"><h1>Owner</h1>
 <form method="post" action="/_fabric/admin/sign-out"><span>Signed in as <strong>${escape(who.name)}</strong></span> ${access ? `<a class="button quiet" href="/cdn-cgi/access/logout">Sign out</a>` : `<button class="quiet">Sign out</button>`}</form></div>
 ${done ? `<p role="status" class="done">${escape(done)}</p>` : ""}
 ${ownerNeedsMigration ? `<p class="done">Domain migration active: <a href="#passkeys">add a native passkey for ${escape(host)}</a> so you can stop relying on <code>${escape(legacyRpID)}</code>.</p>` : ""}
-<nav class="jump" aria-label="On this page"><ul>${([["inbox", "Inbox", waiting, true], ["pulls", "Pull requests", open, true], ["health", "Problems", wrong, true], ["forks", "Forks", forks.length], ["versions", "Versions", versions.length], ["notices", "Notices", hooks.length + Number(hasFeed), hooks.some(({ wrong }) => wrong)], ["people", "People", people], ["agents", "Agents", agents.length], ["passkeys", "Passkeys", ownerPasskeys.length, ownerNeedsMigration]] as [string, string, number, boolean?][]).filter(([id]) => !(access && (id === "agents" || id === "passkeys"))).map(jump).join("")}</ul></nav>
+<nav class="jump" aria-label="On this page"><ul>${(
+      [
+        ["inbox", "Inbox", waiting, true],
+        ["pulls", "Pull requests", open, true],
+        ["health", "Problems", wrong, true],
+        ["forks", "Forks", forks.length],
+        ["versions", "Versions", versions.length],
+        ["notices", "Notices", hooks.length + Number(hasFeed), hooks.some(({ wrong }) => wrong)],
+        ["people", "People", people],
+        ["agents", "Agents", agents.length],
+        ["passkeys", "Passkeys", ownerPasskeys.length, ownerNeedsMigration],
+      ] as [string, string, number, boolean?][]
+    )
+      .filter(([id]) => !(access && (id === "agents" || id === "passkeys")))
+      .map(jump)
+      .join("")}</ul></nav>
 <p class="actions"><a class="button main" href="/_fabric/try?owner">Edit the app</a></p>
-${section("inbox", "Inbox", inbox.map(({ conversation, waiting, messages }) => `<details${waiting ? " open" : ""}><summary>${escape(messages[0].body.trim().split("\n")[0].slice(0, 60))}${messages[0].body.trim().length > 60 ? "…" : ""} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
+${section(
+  "inbox",
+  "Inbox",
+  inbox
+    .map(
+      ({
+        conversation,
+        waiting,
+        messages,
+      }) => `<details${waiting ? " open" : ""}><summary>${escape(messages[0].body.trim().split("\n")[0].slice(0, 60))}${messages[0].body.trim().length > 60 ? "…" : ""} <span>${waiting ? "waiting for you" : "answered"}</span></summary>
 ${messages.map((message) => `<div class="words ${message.by === "sender" ? "" : "ours"}"><p><strong>${message.by === "sender" ? "They" : escape(message.by)}</strong> ${when(message.at)}</p>${escape(message.body)}</div>`).join("")}
-<form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`).join("") || `<p class="none">No messages yet. Anyone can write to you through <code>/_fabric/inbox</code>.</p>`)}
+<form method="post" action="/_fabric/admin/reply"><input type="hidden" name="conversation" value="${escape(conversation)}"><label>Reply<textarea name="body" rows="3" required></textarea></label><button class="main">Reply</button></form></details>`,
+    )
+    .join("") || `<p class="none">No messages yet. Anyone can write to you through <code>/_fabric/inbox</code>.</p>`,
+)}
 ${section("pulls", "Pull requests", pulls.map(review).join("") || `<p class="none">None yet. Changes that others offer wait here for you.</p>`)}
 ${section("health", "Health", healthSection(health), `The last 30 days. Speeds are what three out of four visits beat. <a href="/_fabric/reports">What pages report</a>`)}
 ${section("forks", "Forks", forks.map(review).join("") || `<p class="none">None yet.</p>`, "Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.")}
 ${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b><a href="/_fabric/versions/${version.id}">${version.id}</a></b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
 ${section("notices", "Notices", noticesSection(hooks, hasFeed), "Hear about new messages, pull requests and problems without opening this page. A notice says how many there are and links here. It never has the words of others in it.")}
-${section("people", "People", accounts.length ? `<details${accounts.length <= 20 ? " open" : ""}><summary>Accounts (${accounts.length})</summary><ul class="list">${accounts.map((account) => {
-  const isAcctOwner = ownerSet.has(account.id);
-  const actions = isAcctOwner
-    ? (ownerAccountIds.length > 1
-        ? `<form method="post" action="/_fabric/admin/owner-remove">${button("id", account.id, "Remove owner", "quiet")}</form>`
-        : `<span>Owner</span>`)
-    : `<form method="post" action="/_fabric/admin/owner-add">${button("id", account.id, "Make owner")}</form> <form method="post" action="/_fabric/admin/account-remove">${button("id", account.id, "Delete with its data", "quiet")}</form>`;
-  return `<li><div><strong>${escape(account.name)}</strong>${isAcctOwner ? " <strong>(Owner)</strong>" : ""} <span><code>${escape(account.id.slice(0, 8))}</code> · since ${when(account.at)}</span></div> <div class="actions">${actions}</div></li>`;
-}).join("")}</ul></details>` : "", `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey. You can adopt an existing account as an owner here.`)}
-${section("agents", "Your agents", access ? "" : `<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove"><div>${escape(agent.name)} <span>since ${when(agent.at)}</span></div> ${button("id", agent.id, "Take the key back", "quiet")}</form></li>`).join("")}</ul>
-<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`, access ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>." : `Site-owner MCP keys for triaging this site's inbox, PRs, health, and live app at <code>/_fabric/admin/mcp</code>. (Separate from contributor &amp; fork-owner keys on <a href="/_fabric/account#agents">Your account</a>.)`)}
-${ownerPasskeysSection}`, { script: access ? undefined : "admin.js" });
+${section(
+  "people",
+  "People",
+  accounts.length
+    ? `<details${accounts.length <= 20 ? " open" : ""}><summary>Accounts (${accounts.length})</summary><ul class="list">${accounts
+        .map((account) => {
+          const isAcctOwner = ownerSet.has(account.id);
+          const actions = isAcctOwner
+            ? ownerAccountIds.length > 1
+              ? `<form method="post" action="/_fabric/admin/owner-remove">${button("id", account.id, "Remove owner", "quiet")}</form>`
+              : `<span>Owner</span>`
+            : `<form method="post" action="/_fabric/admin/owner-add">${button("id", account.id, "Make owner")}</form> <form method="post" action="/_fabric/admin/account-remove">${button("id", account.id, "Delete with its data", "quiet")}</form>`;
+          return `<li><div><strong>${escape(account.name)}</strong>${isAcctOwner ? " <strong>(Owner)</strong>" : ""} <span><code>${escape(account.id.slice(0, 8))}</code> · since ${when(account.at)}</span></div> <div class="actions">${actions}</div></li>`;
+        })
+        .join("")}</ul></details>`
+    : "",
+  `${people === 1 ? "1 person has" : `${people} people have`} an account. They look after it themselves, with a passkey. You can adopt an existing account as an owner here.`,
+)}
+${section(
+  "agents",
+  "Your agents",
+  access
+    ? ""
+    : `<ul class="list">${agents.map((agent) => `<li><form method="post" action="/_fabric/admin/agent-remove"><div>${escape(agent.name)} <span>since ${when(agent.at)}</span></div> ${button("id", agent.id, "Take the key back", "quiet")}</form></li>`).join("")}</ul>
+<form method="post" action="/_fabric/admin/agent"><label>Name of a new agent<input name="name" required maxlength="60" autocomplete="off"></label><button class="main">Make a key</button></form>`,
+  access
+    ? "Agents use the Access service token, at <code>/_fabric/admin/mcp</code>."
+    : `Site-owner MCP keys for triaging this site's inbox, PRs, health, and live app at <code>/_fabric/admin/mcp</code>. (Separate from contributor &amp; fork-owner keys on <a href="/_fabric/account#agents">Your account</a>.)`,
+)}
+${ownerPasskeysSection}`,
+    { script: access ? undefined : "admin.js" },
+  );
 };
 
-const field = (id: string, label: string, value: string, does: string, main = "") => `<div class="copy"><label for="${id}">${label}</label><input id="${id}" value="${escape(value)}" readonly spellcheck="false"><button data-copy="${id}"${main && ` class="${main}"`}>${does}</button></div>`;
+const field = (id: string, label: string, value: string, does: string, main = "") =>
+  `<div class="copy"><label for="${id}">${label}</label><input id="${id}" value="${escape(value)}" readonly spellcheck="false"><button data-copy="${id}"${main && ` class="${main}"`}>${does}</button></div>`;
 // The only time that the address is shown.
-export const feedPage = (at: string) => page("Your feed", `<h1>Your feed</h1>
+export const feedPage = (at: string) =>
+  page(
+    "Your feed",
+    `<h1>Your feed</h1>
 <p>Copy its address now. It isn't shown again.</p>
 <div class="panel">${field("feed", "Address for your feed reader", at, "Copy address", "main")}
 <p>Whoever has it can see when messages, pull requests and problems arrive, so don't share it.</p></div>
-<p class="actions"><a class="button" href="/_fabric/admin#notices">Back to your notices</a></p>`, { script: "copy.js" });
+<p class="actions"><a class="button" href="/_fabric/admin#notices">Back to your notices</a></p>`,
+    { script: "copy.js" },
+  );
 // The only time that the key is shown.
-export const keyPage = (name: string, key: string, at: string) => page("A new key", `<h1>A key for ${escape(name)}</h1>
+export const keyPage = (name: string, key: string, at: string) =>
+  page(
+    "A new key",
+    `<h1>A key for ${escape(name)}</h1>
 <p>Copy it now. It isn't shown again.</p>
 <div class="panel">${field("key", "Key", key, "Copy key", "main")}
 ${field("at", "MCP address", at, "Copy address")}
 ${field("command", "Or all of it, as a command for Claude Code", `claude mcp add --transport http fabric-${new URL(at).hostname.split(".")[0]} ${at} --header "Authorization: Bearer ${key}"`, "Copy command")}
 <p>Any other agent sends the key as <code>Authorization: Bearer</code>. Whoever has it can act as this agent, so don't put it in a chat or a repository.</p></div>
-<p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`, { script: "copy.js" });
+<p class="actions"><a class="button" href="/_fabric/admin#agents">Back to your agents</a></p>`,
+    { script: "copy.js" },
+  );
 
-export const accountPage = (host: string, me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null, extra: { pendingClaim?: VisitorAgentClaim | null; agents?: VisitorAgentInfo[]; forkInbox?: ForkInboxThread[]; legacyRpID?: string | null; isOwner?: boolean } = {}) => {
-  const claim = extra.pendingClaim ?? null, agents = extra.agents ?? [], forkInbox = extra.forkInbox ?? [], legacyRpID = extra.legacyRpID ?? null, isOwner = Boolean(extra.isOwner);
+export const accountPage = (
+  host: string,
+  me: { id: string; name: string; passkeys: AccountPasskeyInfo[] } | null,
+  extra: {
+    pendingClaim?: VisitorAgentClaim | null;
+    agents?: VisitorAgentInfo[];
+    forkInbox?: ForkInboxThread[];
+    legacyRpID?: string | null;
+    isOwner?: boolean;
+  } = {},
+) => {
+  const claim = extra.pendingClaim ?? null,
+    agents = extra.agents ?? [],
+    forkInbox = extra.forkInbox ?? [],
+    legacyRpID = extra.legacyRpID ?? null,
+    isOwner = Boolean(extra.isOwner);
   const hasNativePasskey = Boolean(me && me.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
-  const claimSignedIn = claim ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>` : "";
-  const claimSignedOut = claim ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>` : "";
-  return page("Your account", me ? `<div class="top"><h1>${escape(me.name)}</h1> <p>Signed in at ${escape(host)} <button id="leave" class="quiet">Sign out</button></p></div>
+  const claimSignedIn = claim
+    ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>`
+    : "";
+  const claimSignedOut = claim
+    ? `<div class="panel"><h2>Agent pairing request</h2><p><strong>${escape(claim.name)}</strong> wants to act on your behalf. Sign in or create a passkey account below, then approve it to get a one-time confirmation code.</p></div>`
+    : "";
+  return page(
+    "Your account",
+    me
+      ? `<div class="top"><h1>${escape(me.name)}</h1> <p>Signed in at ${escape(host)} <button id="leave" class="quiet">Sign out</button></p></div>
 <p>Account ID: <code>${escape(me.id)}</code></p>
 <div id="account-agent-live" class="panel agent-live-panel" aria-live="polite" hidden></div>
 <p id="problem" role="alert"></p>
 ${claimSignedIn}
-${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your passkey stays in this browser, so agents can never sign in as you or touch owner settings. Without a code, your agent requests pairing and waits for you to click Approve and copy back a confirmation code (2 steps). Generate a one-time <code>FSK-…</code> code here to let it pair and publish scoped forks/PRs/inbox messages in 1 step. You can revoke it anytime below.</p>
+${section(
+  "prompt",
+  "Pair an agent in 1 step (one-time pairing code)",
+  `<p>Your passkey stays in this browser, so agents can never sign in as you or touch owner settings. Without a code, your agent requests pairing and waits for you to click Approve and copy back a confirmation code (2 steps). Generate a one-time <code>FSK-…</code> code here to let it pair and publish scoped forks/PRs/inbox messages in 1 step. You can revoke it anytime below.</p>
 <label for="prompt-want">What do you want to make?</label>
 <div class="want-row">
 <textarea id="prompt-want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
@@ -248,68 +488,131 @@ ${section("prompt", "Pair an agent in 1 step (one-time pairing code)", `<p>Your 
 <p class="actions"><button id="prompt-copy" class="main" type="button">Copy prompt</button> <span id="prompt-status" role="status"></span></p>
 <p class="actions" id="prompt-links"><a class="button" href="https://antigravity.google/" data-prompt-param="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a> <a class="button" href="https://chatgpt.com/" data-prompt-param="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a> <a class="button" href="https://claude.ai/new" data-prompt-param="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a> <a class="button" href="https://claude.ai/code" data-prompt-param="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a> <a class="button" href="https://gemini.google.com/app" data-prompt-param="" target="_blank" rel="noopener noreferrer">Gemini</a> <a class="button" href="https://www.perplexity.ai/search" data-prompt-param="q" target="_blank" rel="noopener noreferrer">Perplexity</a></p>
 <p id="prompt-expiry">The <code>FSK-…</code> claim code is single-use and expires in <time id="prompt-countdown" class="claim-countdown">15:00</time>. Your agent exchanges it at <code>/_fabric/agents/claim</code> for a revocable bearer token.</p>
-</div>`, "Skips the extra approval round-trip by giving each agent a single-use pairing code. You can pair up to 20 agents at once.")}
-${section("agents", "Connected agents", `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
+</div>`,
+  "Skips the extra approval round-trip by giving each agent a single-use pairing code. You can pair up to 20 agents at once.",
+)}
+${section(
+  "agents",
+  "Connected agents",
+  `<ul class="list" id="agent-list">${agents.map((a) => `<li><div><strong>${escape(a.name)}</strong> <span>${escape(a.scopes.join(", "))}, since ${when(a.at)}${a.lastUsed ? `, used ${when(a.lastUsed)}` : ""}${a.lastAction ? ` — ${escape(a.lastAction)}` : ""}</span></div> <button type="button" class="quiet" data-revoke-agent="${escape(a.id)}">Revoke</button></li>`).join("") || `<li class="none">No agents connected yet.</li>`}</ul>
 <form id="agent-create"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. claude-code"></label><button class="main">Make an agent key</button></form>
-<div id="agent-created" role="status"></div>`, "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp, including fork inboxes). Separate from site-owner keys on /_fabric/admin.")}
-${section("fork-inbox", "Fork inbox", forkInbox.map((thread) => {
-  const firstLine = thread.messages[0]?.body.trim().split("\n")[0].slice(0, 60) ?? "Message";
-  const more = (thread.messages[0]?.body.trim().length ?? 0) > 60 ? "…" : "";
-  return `<details${thread.waiting ? " open" : ""}><summary>#${escape(shortId(thread.forkId))} ${title(thread.forkNote)} — ${escape(firstLine)}${more} <span class="fork-inbox-state">${thread.waiting ? "waiting for you" : "answered"}</span></summary>
-${thread.messages.map((message) => {
-  const isReply = message.is_reply === 1 || (message.is_reply == null && message.by !== "sender");
-  return `<div class="words ${isReply ? "ours" : ""}"><p><strong>${escape(message.by)}</strong> ${when(message.at)}</p>${escape(message.body)}</div>`;
-}).join("")}
+<div id="agent-created" role="status"></div>`,
+  "Pair multiple agents simultaneously (up to 20, each with its own revocable token) for REST (Authorization: Bearer) or contributor MCP (/_fabric/mcp, including fork inboxes). Separate from site-owner keys on /_fabric/admin.",
+)}
+${section(
+  "fork-inbox",
+  "Fork inbox",
+  forkInbox
+    .map((thread) => {
+      const firstLine = thread.messages[0]?.body.trim().split("\n")[0].slice(0, 60) ?? "Message";
+      const more = (thread.messages[0]?.body.trim().length ?? 0) > 60 ? "…" : "";
+      return `<details${thread.waiting ? " open" : ""}><summary>#${escape(shortId(thread.forkId))} ${title(thread.forkNote)} — ${escape(firstLine)}${more} <span class="fork-inbox-state">${thread.waiting ? "waiting for you" : "answered"}</span></summary>
+${thread.messages
+  .map((message) => {
+    const isReply = message.is_reply === 1 || (message.is_reply == null && message.by !== "sender");
+    return `<div class="words ${isReply ? "ours" : ""}"><p><strong>${escape(message.by)}</strong> ${when(message.at)}</p>${escape(message.body)}</div>`;
+  })
+  .join("")}
 <form class="fork-reply-form" data-conversation="${escape(thread.conversation)}"><label>Reply<textarea name="body" rows="2" required></textarea></label><div class="actions"><button class="main" type="submit">Reply</button> <span class="fork-reply-status" role="status"></span></div></form></details>`;
-}).join("") || `<p class="none">No messages on your forks yet. Visitors and agents can message a fork's owner at <code>/_fabric/forks/&lt;id&gt;/_fabric/inbox</code>.</p>`, "Messages sent to your published forks arrive here (and via your paired agents using /_fabric/mcp read_fork_inbox / reply_fork_inbox).")}
-${section("passkeys", "Passkeys", `${legacyRpID && !hasNativePasskey ? isOwner ? `<p id="passkey-migrate-banner" class="done">You're also the site owner, and your passkey is still linked to <code>${escape(legacyRpID)}</code>. Migrate on the Owner page so your new <code>${escape(host)}</code> passkey works for both <code>/_fabric/admin</code> and <code>/_fabric/account</code>: <a class="button main" href="/_fabric/admin#passkeys">Migrate owner passkey for ${escape(host)}</a></p>` : `<p id="passkey-migrate-banner" class="done">This account still uses a legacy passkey from <code>${escape(legacyRpID)}</code>. <button id="migrate-passkey" class="main" type="button">Create passkey for ${escape(host)}</button></p>` : ""}
+    })
+    .join("") ||
+    `<p class="none">No messages on your forks yet. Visitors and agents can message a fork's owner at <code>/_fabric/forks/&lt;id&gt;/_fabric/inbox</code>.</p>`,
+  "Messages sent to your published forks arrive here (and via your paired agents using /_fabric/mcp read_fork_inbox / reply_fork_inbox).",
+)}
+${section(
+  "passkeys",
+  "Passkeys",
+  `${legacyRpID && !hasNativePasskey ? (isOwner ? `<p id="passkey-migrate-banner" class="done">You're also the site owner, and your passkey is still linked to <code>${escape(legacyRpID)}</code>. Migrate on the Owner page so your new <code>${escape(host)}</code> passkey works for both <code>/_fabric/admin</code> and <code>/_fabric/account</code>: <a class="button main" href="/_fabric/admin#passkeys">Migrate owner passkey for ${escape(host)}</a></p>` : `<p id="passkey-migrate-banner" class="done">This account still uses a legacy passkey from <code>${escape(legacyRpID)}</code>. <button id="migrate-passkey" class="main" type="button">Create passkey for ${escape(host)}</button></p>`) : ""}
 ${isOwner && (!legacyRpID || hasNativePasskey) ? `<p>As site owner, passkeys added at <a href="/_fabric/admin#passkeys">Owner → Passkeys</a> sign into both <code>/_fabric/admin</code> and <code>/_fabric/account</code>.</p>` : ""}
 <p id="passkey-summary">${me.passkeys.length <= 1 ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device." : `You have ${me.passkeys.length} passkeys.`}</p>
-<ul class="list" id="passkey-list" data-host="${escape(host)}" data-legacy-rpid="${escape(legacyRpID ?? "")}">${me.passkeys.map((pk, i) => {
-  const effectiveRp = pk.rpId || legacyRpID || host;
-  const isLegacy = Boolean(legacyRpID && effectiveRp !== host);
-  return `<li><div><strong>${escape(pk.label || `Passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code> · <code>${escape(effectiveRp)}</code>${isLegacy ? " (legacy)" : ""}${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-passkey="${escape(pk.id)}"${me.passkeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`;
-}).join("")}</ul>
+<ul class="list" id="passkey-list" data-host="${escape(host)}" data-legacy-rpid="${escape(legacyRpID ?? "")}">${me.passkeys
+    .map((pk, i) => {
+      const effectiveRp = pk.rpId || legacyRpID || host;
+      const isLegacy = Boolean(legacyRpID && effectiveRp !== host);
+      return `<li><div><strong>${escape(pk.label || `Passkey ${i + 1}`)}</strong> <span>ID <code>${escape(pk.id.slice(0, 12))}…</code> · <code>${escape(effectiveRp)}</code>${isLegacy ? " (legacy)" : ""}${pk.at ? `, added ${when(pk.at)}` : ""}${pk.lastUsed ? `, last used ${when(pk.lastUsed)}` : ""}</span></div> <button type="button" class="quiet" data-remove-passkey="${escape(pk.id)}"${me.passkeys.length <= 1 ? " hidden" : ""}>Remove</button></li>`;
+    })
+    .join("")}</ul>
 <label>Device name (optional)<input id="passkey-label" name="label" maxlength="48" autocomplete="off" placeholder="e.g. Phone or Work laptop"></label>
-<p><button id="another" type="button">Add a passkey</button></p>`)}
-${section("data", "Your data", `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
+<p><button id="another" type="button">Add a passkey</button></p>`,
+)}
+${section(
+  "data",
+  "Your data",
+  `<p><a class="button" href="/_fabric/account/data" download>Download everything about you</a></p>
 <form id="bring"><p>You can bring in a file from here or from another copy of this app. It brings back what you kept for yourself. What you shared with others is in the file to read, and isn't put back.</p>
-<label>Your file<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`)}
+<label>Your file<input type="file" name="file" accept="application/json" required></label><button>Bring it in</button></form>`,
+)}
 ${section("name", "Name", `<form id="rename"><label>What others see<input name="name" required maxlength="40" value="${escape(me.name)}" autocomplete="nickname"></label><button>Change it</button></form>`)}
 ${section("privacy", "Privacy", privacy)}
-${section("remove", "Delete this account", `<form id="delete"><label class="check"><input type="checkbox" required> Delete my account and my data. This can't be undone.</label><button>Delete it</button></form>`)}` : `<h1>Your account</h1>
+${section("remove", "Delete this account", `<form id="delete"><label class="check"><input type="checkbox" required> Delete my account and my data. This can't be undone.</label><button>Delete it</button></form>`)}`
+      : `<h1>Your account</h1>
 <p>No password and no email address. Your phone or computer keeps a passkey, and opens it with your fingerprint, face or PIN.</p>
 <p id="problem" role="alert"></p>
 ${claimSignedOut}
 <div class="columns"><form id="make" class="panel"><h2>New here</h2><label>Your name, as others will see it<input name="name" required maxlength="40" autocomplete="nickname"></label><button class="main">Make an account</button></form>
 <div class="panel"><h2>Been here before</h2><p><button id="enter">Sign in with your passkey</button></p>${legacyRpID ? `<p><button id="enter-legacy" class="quiet" type="button">Sign in with passkey from ${escape(legacyRpID)}</button></p>` : ""}</div></div>
-${section("privacy", "Privacy", privacy)}`, { script: "account.js", open: !me && !claim });
+${section("privacy", "Privacy", privacy)}`,
+    { script: "account.js", open: !me && !claim },
+  );
 };
 
-export const signInPage = (access: boolean, { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean }, legacyRpID: string | null = null, host = "") => page("Owner", access
-  ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
-  : `<h1>Owner</h1>
+export const signInPage = (
+  access: boolean,
+  { hasOwner, canSetUp, tooShort }: { hasOwner: boolean; canSetUp: boolean; tooShort?: boolean },
+  legacyRpID: string | null = null,
+  host = "",
+) =>
+  page(
+    "Owner",
+    access
+      ? "<h1>Owner</h1><p>This page needs the owner's Cloudflare Access sign-in, and this request came without a valid one.</p>"
+      : `<h1>Owner</h1>
 ${hasOwner ? `<p class="actions"><button id="sign-in" class="main">Sign in with a passkey</button>${legacyRpID ? ` <button id="sign-in-legacy" class="quiet" type="button">Sign in with passkey from ${escape(legacyRpID)}</button>` : ""}</p>${legacyRpID ? `<p>Moved from <code>${escape(legacyRpID)}</code>? Sign in with your legacy passkey, then add a native passkey under <strong>Passkeys</strong>.</p>` : `<p>Moved this site from another domain? Set <code>PASSKEY_HOME=&lt;old-host&gt;</code> and <code>ADDRESSES=${escape(host || "this-domain")}</code> in Cloudflare Worker settings to sign in with your existing passkey and migrate it here.</p>`}` : ""}
-${canSetUp ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
+${
+  canSetUp
+    ? `<form id="set-up"><h2>${hasOwner ? "Add another passkey" : "Make this site yours"}</h2>
 <label>Setup code<input name="code" type="password" required autocomplete="off"></label>
 ${hasOwner ? "" : `<label>Your name, as people will see it<input name="name" required maxlength="40" autocomplete="nickname"></label>`}
-<button class="main">Create a passkey</button></form>` : hasOwner ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>" : tooShort ? "<p>Your <code>SETUP_CODE</code> secret is shorter than 12 characters. Update it to at least 12 random characters in Cloudflare Workers Settings → Variables and Secrets, then refresh.</p>" : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"}
-<p id="problem" role="alert"></p>`, { status: access ? 403 : 401, script: "sign-in.js", open: true });
+<button class="main">Create a passkey</button></form>`
+    : hasOwner
+      ? "<p>Lost your passkey? Set the secret <code>SETUP_CODE</code> to something new, then come back here.</p>"
+      : tooShort
+        ? "<p>Your <code>SETUP_CODE</code> secret is shorter than 12 characters. Update it to at least 12 random characters in Cloudflare Workers Settings → Variables and Secrets, then refresh.</p>"
+        : "<p>Nobody owns this site yet. Set the secret <code>SETUP_CODE</code> to at least 12 random characters, then come back here.</p>"
+}
+<p id="problem" role="alert"></p>`,
+    { status: access ? 403 : 401, script: "sign-in.js", open: true },
+  );
 
-export const pairPage = (origin: string) => page("Pair an agent", `<h1>Pair an agent</h1>
+export const pairPage = (origin: string) =>
+  page(
+    "Pair an agent",
+    `<h1>Pair an agent</h1>
 <p>Browser-only agents without HTTP POST or <code>Authorization: Bearer</code> headers can use these forms to pair, or skip pairing completely: output a JSON bundle (<code>{"note", "changes"}</code>) and paste it at <a href="/_fabric/try#import">/_fabric/try#import</a> while signed in with your passkey.</p>
 <p id="pair-problem" role="alert"></p>
-${section("register", "Option 1: Register an agent (2-step)", `<form id="pair-register"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
+${section(
+  "register",
+  "Option 1: Register an agent (2-step)",
+  `<form id="pair-register"><label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
 <label>Human Account ID (optional — notifies them right away)<input name="accountId" autocomplete="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
 <button class="main">Register agent</button></form>
 <div id="pair-register-result" role="status" hidden></div>
 <form id="pair-confirm" hidden><label>Confirmation code from your human<input name="code" required autocomplete="off" placeholder="CONF-XXXXXX"></label>
 <button class="main">Confirm &amp; get Bearer token</button></form>
-<div id="pair-confirm-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/register</code> and <code>POST ${escape(origin)}/_fabric/agents/confirm</code>.`)}
-${section("claim", "Option 2: Redeem a one-time FSK-… claim code (1-step)", `<form id="pair-claim"><label>One-time claim code<input name="claimCode" required autocomplete="off" placeholder="FSK-…"></label>
+<div id="pair-confirm-result" role="status" hidden></div>`,
+  `Calls <code>POST ${escape(origin)}/_fabric/agents/register</code> and <code>POST ${escape(origin)}/_fabric/agents/confirm</code>.`,
+)}
+${section(
+  "claim",
+  "Option 2: Redeem a one-time FSK-… claim code (1-step)",
+  `<form id="pair-claim"><label>One-time claim code<input name="claimCode" required autocomplete="off" placeholder="FSK-…"></label>
 <label>Agent name<input name="name" required minlength="2" maxlength="48" autocomplete="off" placeholder="e.g. antigravity"></label>
 <button class="main">Claim Bearer token</button></form>
-<div id="pair-claim-result" role="status" hidden></div>`, `Calls <code>POST ${escape(origin)}/_fabric/agents/claim</code>. The token also works with contributor MCP at <code>${escape(origin)}/_fabric/mcp</code>.`)}`, { script: "pair.js", open: true });
+<div id="pair-claim-result" role="status" hidden></div>`,
+  `Calls <code>POST ${escape(origin)}/_fabric/agents/claim</code>. The token also works with contributor MCP at <code>${escape(origin)}/_fabric/mcp</code>.`,
+)}`,
+    { script: "pair.js", open: true },
+  );
 
 export const voicePage = (host: string) => {
   const headers = new Headers();
@@ -319,7 +622,8 @@ export const voicePage = (host: string) => {
   headers.set("access-control-allow-origin", "*");
   headers.set("link", '</_fabric>; rel="fabric"');
   headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'");
-  return new Response(`<!doctype html>
+  return new Response(
+    `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -343,7 +647,9 @@ export const voicePage = (host: string) => {
 </div>
 </main>
 </body>
-</html>`, { headers });
+</html>`,
+    { headers },
+  );
 };
 
 export const forkPage = (origin: string, fromFork: Pull | null) => {
@@ -354,8 +660,13 @@ export const forkPage = (origin: string, fromFork: Pull | null) => {
 <p class="actions"><a class="button main" href="/_fabric/run/${escape(fromFork.id)}">Run fullscreen</a> <a class="button" href="/_fabric/try#change=${escape(fromFork.id)}">Edit in browser</a> <a class="button quiet" href="/_fabric/forks/${escape(fromFork.id)}/_fabric">Its /_fabric</a></p>`
     : `<h1>Fork or deploy this app</h1>
 <p>Every copy comes with the full Fabric kernel, so your deployed app stays editable, forkable, and agent-ready with its own <code>/_fabric</code>, inbox, PRs, accounts, and Git history.</p>`;
-  return page("Fork this app", `${headerBlock}
-${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick steps)", `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account — then Cloudflare imports that same repo (no duplicate repo).</p>
+  return page(
+    "Fork this app",
+    `${headerBlock}
+${section(
+  "gh-deploy-panel",
+  "Deploy to your own Cloudflare via GitHub (3 quick steps)",
+  `<p>Nothing is committed to anyone else's repo and you never share Cloudflare credentials. This remote speaks <strong>Git Smart HTTP</strong>, so GitHub Importer clones it straight into your account — then Cloudflare imports that same repo (no duplicate repo).</p>
 <div class="copy"><label for="gh-git-url">1. Import this Git URL into a new GitHub repo (public or private)</label><input id="gh-git-url" value="${escape(gitUrl)}" readonly spellcheck="false"><button type="button" id="gh-import-open" class="main">Copy Git URL &amp; open GitHub Importer</button></div>
 <p id="gh-copy-status" role="status"></p>
 <form id="gh-watch-form"><p><strong>2. Connect your new GitHub repo in Cloudflare (no duplicate repo)</strong></p>
@@ -366,7 +677,8 @@ ${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick 
 <p id="gh-status" role="status"></p>
 <div class="copy"><label for="gh-setup-code">3. One-time owner setup code (for Cloudflare's <code>SETUP_CODE</code> secret)</label><input id="gh-setup-code" readonly spellcheck="false"><button type="button" id="gh-setup-copy" class="main">Copy setup code</button></div>
 <p class="actions"><button type="button" id="gh-setup-regen" class="quiet">New code</button> <span id="gh-setup-status" role="status"></span></p>
-<p>In Cloudflare's deploy screen, open <strong>Variables and Secrets</strong>, add a secret named <code>SETUP_CODE</code> with this value (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed — everything else uses safe defaults). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`)}
+<p>In Cloudflare's deploy screen, open <strong>Variables and Secrets</strong>, add a secret named <code>SETUP_CODE</code> with this value (no <code>PASSKEY_HOME</code> or <code>ADDRESSES</code> needed — everything else uses safe defaults). After deploy finishes, open <code>https://&lt;your-worker&gt;.workers.dev/_fabric/admin</code> and paste the same code once to create your owner passkey.</p>`,
+)}
 <div id="gh-meta" data-git-url="${escape(gitUrl)}" hidden></div>
 <h2>CLI shortcut (GitHub CLI)</h2><pre>git clone ${escape(gitUrl)} my-app
 cd my-app
@@ -377,7 +689,9 @@ npm install
 npm run deploy -- --name my-app
 npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
 <h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
-<h2>With a coding agent</h2><pre>Read ${escape(origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>`, { open: true, script: "fork-deploy.js", connect: "https://api.github.com" });
+<h2>With a coding agent</h2><pre>Read ${escape(origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>`,
+    { open: true, script: "fork-deploy.js", connect: "https://api.github.com" },
+  );
 };
 
 export const runPage = (pull: Pull, origin: string) => {
@@ -388,8 +702,12 @@ export const runPage = (pull: Pull, origin: string) => {
   headers.set("access-control-allow-origin", "*");
   headers.set("referrer-policy", "same-origin");
   headers.set("link", `</_fabric/forks/${pull.id}/_fabric>; rel="fabric"`);
-  headers.set("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-  return new Response(`<!doctype html>
+  headers.set(
+    "content-security-policy",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  );
+  return new Response(
+    `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -418,10 +736,15 @@ export const runPage = (pull: Pull, origin: string) => {
 </aside>
 </main>
 </body>
-</html>`, { headers });
+</html>`,
+    { headers },
+  );
 };
 
-export const tryPage = () => page("Try a change", `<div class="try-head">
+export const tryPage = () =>
+  page(
+    "Try a change",
+    `<div class="try-head">
 <div class="try-title"><h1 id="name">Try a change</h1><p id="about">This is a fork of the app that runs inside your browser. Nobody else sees it until you share it.</p></div>
 <div class="actions"><button id="import-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="import-panel">Import JSON</button></div>
 <div class="actions" id="visiting" hidden><a class="button quiet" id="open-fullscreen" href="/_fabric/forks" hidden>Open fullscreen</a> <a class="button main" id="deploy-it" href="/_fabric/fork" hidden>Deploy</a> <button id="edit-it" type="button">Fork &amp; edit code</button> <button id="share-it" type="button">Copy link</button> <a class="button quiet" id="view-code" href="/_fabric/changes" hidden>View code</a> <span role="status"></span></div>
@@ -450,4 +773,6 @@ export const tryPage = () => page("Try a change", `<div class="try-head">
 <div class="ide-pane-head"><span>Preview</span><div class="ide-pane-actions"><span id="preview-badge" class="ide-meta">Sandboxed</span><button id="reload-preview" class="ide-btn quiet" type="button">Reload</button><button id="fullscreen-preview" class="ide-btn quiet" type="button" aria-pressed="false">Fullscreen</button></div></div>
 <iframe id="fork" title="Your fork, running" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="/_fabric/browser/fork.html"></iframe>
 </section>
-</div>`, { script: "try.js", open: true });
+</div>`,
+    { script: "try.js", open: true },
+  );

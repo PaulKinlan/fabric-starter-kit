@@ -4,21 +4,31 @@ import { after, before, test } from "node:test";
 import { startSite } from "./harness.mjs";
 
 let site, pat;
-before(async () => { site = await startSite(); pat = await site.setUp("Pat"); });
+before(async () => {
+  site = await startSite();
+  pat = await site.setUp("Pat");
+});
 after(() => site?.stop());
 const network = (n) => `10.1.${n >> 8}.${n & 255}`;
 
 test("keys that are made at the same moment all work", async () => {
   const pages = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => pat.form("agent", { name: `agent ${n}` }).then((answer) => answer.text())));
   const keys = pages.map((page) => /fabric_[\w-]{20,}/.exec(page)[0]);
-  const works = (key) => site.post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${key}`, "content-type": "application/json" }).then(({ status }) => status);
-  assert.deepEqual(await Promise.all(keys.map(works)), keys.map(() => 200));
+  const works = (key) =>
+    site
+      .post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${key}`, "content-type": "application/json" })
+      .then(({ status }) => status);
+  assert.deepEqual(
+    await Promise.all(keys.map(works)),
+    keys.map(() => 200),
+  );
   assert.equal((await pat.page()).match(/admin\/agent-remove"/g).length, 6);
 });
 
 test("a passkey of the owner is one thing on both pages", async () => {
   // Added on the account page, it is on the owner page.
-  const second = site.makePasskey(), { options, id } = await (await pat.step("new-options", { label: "From the account page" })).json();
+  const second = site.makePasskey(),
+    { options, id } = await (await pat.step("new-options", { label: "From the account page" })).json();
   assert.equal((await pat.step("new", { id, response: second.created(options.challenge) })).status, 200);
   assert.match(await pat.page(), /From the account page/);
   assert.equal((await site.enter(second)).status, 200);
@@ -50,7 +60,8 @@ test("only accounts can be adopted, and only up to 20 owners at once", async () 
 });
 
 test("the first owner can go when another one stays, and the last one can't", async () => {
-  const page = await pat.page(), owners = [...page.matchAll(/admin\/owner-remove"><button name="id" value="([^"]+)"/g)].map(([, id]) => id);
+  const page = await pat.page(),
+    owners = [...page.matchAll(/admin\/owner-remove"><button name="id" value="([^"]+)"/g)].map(([, id]) => id);
   const first = JSON.parse(await (await site.get("/_fabric/account/data", { cookie: pat.accountCookie })).text()).account;
   assert.ok(owners.includes(first.id));
   const others = owners.filter((id) => id !== first.id);

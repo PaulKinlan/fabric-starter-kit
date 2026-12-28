@@ -3,6 +3,7 @@
 // Usage:
 //   fabric-check [appDir] [--json] [--strict] [--no-repo]
 //   fabric-check https://your-site.example/ [--json] [--strict] [--all-files]
+// @ts-check
 import { checkOrStop, formatReport as formatSite } from "./check-site.mjs";
 import { validateApp, formatReport as formatApp } from "./validate-app.mjs";
 
@@ -26,5 +27,6 @@ const report = isUrl
   ? await checkOrStop(target, { strict: flags.has("--strict"), allFiles: flags.has("--all-files") })
   : await validateApp({ appDir: target ?? "app", repo: !flags.has("--no-repo"), strict: flags.has("--strict") });
 
-console.log(flags.has("--json") ? JSON.stringify(report, null, 2) : (isUrl ? formatSite(report) : formatApp(report)));
-process.exitCode = report.ok ? 0 : 1;
+console.log(flags.has("--json") ? JSON.stringify(report, null, 2) : isUrl ? formatSite(report) : formatApp(report));
+// checkOrStop stops instead of returning nothing, so a report is always here, whichever branch ran.
+process.exitCode = /** @type {{ ok: boolean }} */ (report).ok ? 0 : 1;

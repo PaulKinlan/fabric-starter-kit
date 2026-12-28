@@ -15,7 +15,11 @@ let interimText = "";
 let closing = false;
 
 const send = (payload) => {
-  try { window.opener?.postMessage({ type: "fabric-voice", ...payload }, "*"); } catch {}
+  try {
+    window.opener?.postMessage({ type: "fabric-voice", ...payload }, "*");
+  } catch {
+    /* the opener is gone; nobody is listening */
+  }
 };
 
 const render = () => {
@@ -34,7 +38,11 @@ const setState = (state, message = "", error = "") => {
 const stop = (closeAfter = false) => {
   closing = closeAfter;
   if (rec && running) {
-    try { rec.stop(); } catch {}
+    try {
+      rec.stop();
+    } catch {
+      /* stopping twice throws */
+    }
   } else if (closeAfter) {
     send({ state: "ended", finalText, interimText });
     window.close();
@@ -69,11 +77,12 @@ const start = () => {
   };
   rec.onerror = (event) => {
     const code = event.error || "error";
-    const msg = code === "not-allowed"
-      ? "Microphone permission was blocked. Click Start microphone and allow access."
-      : code === "no-speech"
-        ? "No speech heard yet — keep speaking or click Stop."
-        : `Voice error: ${code}`;
+    const msg =
+      code === "not-allowed"
+        ? "Microphone permission was blocked. Click Start microphone and allow access."
+        : code === "no-speech"
+          ? "No speech heard yet — keep speaking or click Stop."
+          : `Voice error: ${code}`;
     setState(code === "no-speech" ? "listening" : "error", msg, code === "no-speech" ? "" : msg);
   };
   rec.onend = () => {
@@ -104,7 +113,11 @@ addEventListener("message", (event) => {
   if (event.data?.type === "fabric-voice-stop") stop(true);
 });
 addEventListener("beforeunload", () => {
-  try { rec?.abort(); } catch {}
+  try {
+    rec?.abort();
+  } catch {
+    /* the page is closing; aborting can throw */
+  }
   send({ state: "ended", finalText, interimText: "" });
 });
 

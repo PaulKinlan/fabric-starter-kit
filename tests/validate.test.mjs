@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -37,37 +37,55 @@ test("validateApp fails when app/index.js is missing", async () => {
 });
 
 test("validateApp catches circular .js imports", async () => {
-  await withTempApp({
-    "index.js": `import "./a.js"; export default { fetch() { return new Response("<head></head>ok", { headers: { "content-type": "text/html" } }); } };`,
-    "a.js": `import "./b.js"; export const a = 1;`,
-    "b.js": `import "./a.js"; export const b = 2;`,
-  }, async (dir) => {
-    const report = await validateApp({ appDir: dir, repo: false });
-    assert.equal(report.ok, false);
-    assert.ok(report.checks.some((c) => c.level === "FAIL" && /circular/i.test(c.message)));
-  });
+  await withTempApp(
+    {
+      "index.js": `import "./a.js"; export default { fetch() { return new Response("<head></head>ok", { headers: { "content-type": "text/html" } }); } };`,
+      "a.js": `import "./b.js"; export const a = 1;`,
+      "b.js": `import "./a.js"; export const b = 2;`,
+    },
+    async (dir) => {
+      const report = await validateApp({ appDir: dir, repo: false });
+      assert.equal(report.ok, false);
+      assert.ok(report.checks.some((c) => c.level === "FAIL" && /circular/i.test(c.message)));
+    },
+  );
 });
 
 test("validateApp catches missing <head>, localStorage, unescaped XSS, and secret files", async () => {
-  await withTempApp({
-    "index.js": `export default {
+  await withTempApp(
+    {
+      "index.js": `export default {
       fetch(_req, { user }) {
         const who = user ? user.name : "guest";
         return new Response("<div>" + who + "</div><a href='/_fabric'>f</a>", { headers: { "content-type": "text/html" } });
       }
     };`,
-    "page.html": "<div>no head tag</div>",
-    "client.txt": "localStorage.setItem('k', 'v');",
-    ".dev.vars": "SETUP_CODE=secret-value",
-  }, async (dir) => {
-    const report = await validateApp({ appDir: dir, repo: false });
-    assert.equal(report.ok, false);
-    const failed = report.checks.filter((c) => c.level === "FAIL").map((c) => `${c.message} ${c.detail}`);
-    assert.ok(failed.some((s) => /head/i.test(s)), `expected <head> failure in ${failed}`);
-    assert.ok(failed.some((s) => /localStorage/i.test(s)), `expected localStorage failure in ${failed}`);
-    assert.ok(failed.some((s) => /escapes user\.name/i.test(s)), `expected XSS failure in ${failed}`);
-    assert.ok(failed.some((s) => /\.dev\.vars/.test(s)), `expected secret failure in ${failed}`);
-  });
+      "page.html": "<div>no head tag</div>",
+      "client.txt": "localStorage.setItem('k', 'v');",
+      ".dev.vars": "SETUP_CODE=secret-value",
+    },
+    async (dir) => {
+      const report = await validateApp({ appDir: dir, repo: false });
+      assert.equal(report.ok, false);
+      const failed = report.checks.filter((c) => c.level === "FAIL").map((c) => `${c.message} ${c.detail}`);
+      assert.ok(
+        failed.some((s) => /head/i.test(s)),
+        `expected <head> failure in ${failed}`,
+      );
+      assert.ok(
+        failed.some((s) => /localStorage/i.test(s)),
+        `expected localStorage failure in ${failed}`,
+      );
+      assert.ok(
+        failed.some((s) => /escapes user\.name/i.test(s)),
+        `expected XSS failure in ${failed}`,
+      );
+      assert.ok(
+        failed.some((s) => /\.dev\.vars/.test(s)),
+        `expected secret failure in ${failed}`,
+      );
+    },
+  );
 });
 
 test("validate.mjs CLI supports --json and exits non-zero on failure", async () => {

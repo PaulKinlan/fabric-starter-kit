@@ -16,7 +16,11 @@ const updateLegacyCount = (count) => {
   const hostCode = document.createElement("code");
   hostCode.textContent = host;
   if (count === 0) {
-    legacyCountEl.replaceChildren("All visitor accounts have a native passkey for ", hostCode, ". Once you and your users have tested signing in with it, remove PASSKEY_HOME and ADDRESSES from Cloudflare Worker settings.");
+    legacyCountEl.replaceChildren(
+      "All visitor accounts have a native passkey for ",
+      hostCode,
+      ". Once you and your users have tested signing in with it, remove PASSKEY_HOME and ADDRESSES from Cloudflare Worker settings.",
+    );
   } else {
     const legacyCode = document.createElement("code");
     legacyCode.textContent = legacyRpID;
@@ -47,9 +51,10 @@ const syncUI = () => {
   if (!list) return;
   const buttons = [...list.querySelectorAll("button[data-remove-owner-passkey]")];
   if (summary) {
-    summary.textContent = buttons.length <= 1
-      ? "You have one owner passkey. Add another before removing an old one so you never lock yourself out."
-      : `You have ${buttons.length} owner passkeys.`;
+    summary.textContent =
+      buttons.length <= 1
+        ? "You have one owner passkey. Add another before removing an old one so you never lock yourself out."
+        : `You have ${buttons.length} owner passkeys.`;
   }
   for (const btn of buttons) btn.hidden = buttons.length <= 1;
 };
@@ -106,11 +111,12 @@ addBtn?.addEventListener("click", async () => {
     if (statusEl) statusEl.textContent = `Added passkey for ${host}. You can remove legacy passkeys once you have tested signing in with this one.`;
   } catch (error) {
     if (problem) {
-      problem.textContent = error.name === "NotAllowedError"
-        ? "No passkey was created. Try again."
-        : error.name === "InvalidStateError"
-          ? `This device already has a passkey for ${host}.`
-          : error.message;
+      problem.textContent =
+        error.name === "NotAllowedError"
+          ? "No passkey was created. Try again."
+          : error.name === "InvalidStateError"
+            ? `This device already has a passkey for ${host}.`
+            : error.message;
     }
   } finally {
     addBtn.disabled = false;

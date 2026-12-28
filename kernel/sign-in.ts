@@ -13,11 +13,18 @@ import type { Kernel } from "./store.ts";
 import type { AccountPasskeyInfo, Env, Who } from "./types.ts";
 
 type Store = DurableObjectStub<Kernel>;
-const COOKIE = "fabric_session", WEEK = 7 * 86_400_000, MINUTES = 5 * 60_000;
+const COOKIE = "fabric_session",
+  WEEK = 7 * 86_400_000,
+  MINUTES = 5 * 60_000;
 const get = async <T>(store: Store, key: string) => JSON.parse((await store.getSetting(key)) ?? "null") as T | null;
 const put = (store: Store, key: string, value: unknown) => store.putSetting(key, JSON.stringify(value));
 
-const cookieOf = (request: Request) => request.headers.get("cookie")?.split(/;\s*/).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+const cookieOf = (request: Request) =>
+  request.headers
+    .get("cookie")
+    ?.split(/;\s*/)
+    .find((part) => part.startsWith(`${COOKIE}=`))
+    ?.slice(COOKIE.length + 1);
 
 export const signInMode = (env: Env): "access" | "passkey" => (isAccessConfigured(env) ? "access" : "passkey");
 
@@ -28,7 +35,8 @@ export async function whoIs(request: Request, env: Env, store: Store): Promise<W
   }
   const key = /^Bearer (\S{20,200})$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (key) {
-    const hash = await sha256(key), found = (await store.agentKeys()).find((agent) => agent.hash === hash);
+    const hash = await sha256(key),
+      found = (await store.agentKeys()).find((agent) => agent.hash === hash);
     return found ? { role: "agent", name: found.name } : null;
   }
   const cookie = cookieOf(request);
@@ -45,20 +53,25 @@ export async function listOwnerPasskeys(store: Store, userId?: string): Promise<
 }
 
 export async function signInState(env: Env, store: Store) {
-  const hasOwner = (await store.ownerIds()).length > 0, used = await get<string>(store, "used-code");
+  const hasOwner = (await store.ownerIds()).length > 0,
+    used = await get<string>(store, "used-code");
   const fresh = Boolean(env.SETUP_CODE && env.SETUP_CODE.length >= 12 && (await sha256(env.SETUP_CODE)) !== used);
   const tooShort = Boolean(!hasOwner && env.SETUP_CODE && env.SETUP_CODE.length > 0 && env.SETUP_CODE.length < 12);
   return { hasOwner, canSetUp: fresh, tooShort };
 }
 
 export async function addAgent(store: Store, name: string): Promise<string> {
-  const key = `fabric_${random()}`, { status, body } = await store.addAgentKey(name, await sha256(key));
+  const key = `fabric_${random()}`,
+    { status, body } = await store.addAgentKey(name, await sha256(key));
   if (status >= 400) throw new Refused(status, JSON.parse(body).error);
   return key;
 }
-export async function listAgents(store: Store) { return (await store.agentKeys()).map(({ id, name, at }) => ({ id, name, at })); }
+export async function listAgents(store: Store) {
+  return (await store.agentKeys()).map(({ id, name, at }) => ({ id, name, at }));
+}
 
-const sessionCookie = (value: string, url: URL, seconds: number) => `${COOKIE}=${value}; Path=/_fabric/admin; HttpOnly; SameSite=Strict; Max-Age=${seconds}${url.protocol === "https:" ? "; Secure" : ""}`;
+const sessionCookie = (value: string, url: URL, seconds: number) =>
+  `${COOKIE}=${value}; Path=/_fabric/admin; HttpOnly; SameSite=Strict; Max-Age=${seconds}${url.protocol === "https:" ? "; Secure" : ""}`;
 // Ends the session here too, so that a copy of the cookie is no use.
 export async function signOut(request: Request, store: Store): Promise<string> {
   const cookie = cookieOf(request);
@@ -72,9 +85,12 @@ export async function signInStep(step: string, request: Request, env: Env, store
   // Someone could guess a setup code, so everyone together gets a limit for that. Nobody can guess a passkey's signature, and a limit for
   // everyone would let a stranger use it up and lock the owner out.
   const guessable = step === "new-options" || step === "new";
-  if (!(await store.tryLimit(guessable ? "set-up" : "sign-in", senderOf(request.headers.get("cf-connecting-ip")), 40, guessable ? 1000 : Infinity))) throw new Refused(429, "Too many tries. Wait a day");
-  const url = new URL(request.url), at = passkeysFor(url, env);
-  const raw = await readBody(request, 20_000), body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
+  if (!(await store.tryLimit(guessable ? "set-up" : "sign-in", senderOf(request.headers.get("cf-connecting-ip")), 40, guessable ? 1000 : Infinity)))
+    throw new Refused(429, "Too many tries. Wait a day");
+  const url = new URL(request.url),
+    at = passkeysFor(url, env);
+  const raw = await readBody(request, 20_000),
+    body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
   const remember = async (value: object) => {
     const id = random();
     await store.putChallenge(`owner:${id}`, JSON.stringify({ ...value, until: Date.now() + MINUTES }), Date.now() + MINUTES);
@@ -94,26 +110,51 @@ export async function signInStep(step: string, request: Request, env: Env, store
     return Response.json({ ok: true }, { headers });
   };
   const needCode = async (given: unknown) => {
-    if (!(await signInState(env, store)).canSetUp || (await sha256(String(given))) !== (await sha256(env.SETUP_CODE!))) throw new Refused(403, "That setup code doesn't work here");
+    if (!(await signInState(env, store)).canSetUp || (await sha256(String(given))) !== (await sha256(env.SETUP_CODE!)))
+      throw new Refused(403, "That setup code doesn't work here");
   };
 
   if (step === "new-options") {
     await needCode(body.code);
-    const owner = await store.owner(), name = owner?.name ?? String(body.name ?? "").trim().slice(0, 40);
+    const owner = await store.owner(),
+      name =
+        owner?.name ??
+        String(body.name ?? "")
+          .trim()
+          .slice(0, 40);
     if (!name) throw new Refused(400, "Choose a name");
     const userId = owner?.userId ?? crypto.randomUUID();
     const label = labelOf(body.label, request.headers.get("user-agent"));
-    const options = await generateRegistrationOptions({ rpName: url.host, rpID: at.rpID, userName: name, userID: new TextEncoder().encode(userId), attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "preferred" } });
+    const options = await generateRegistrationOptions({
+      rpName: url.host,
+      rpID: at.rpID,
+      userName: name,
+      userID: new TextEncoder().encode(userId),
+      attestationType: "none",
+      authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+    });
     return Response.json({ options, id: await remember({ challenge: options.challenge, rpID: at.rpID, name, userId, label }) });
   }
   if (step === "new") {
     await needCode(body.code);
     const kept = await recall<{ challenge: string; rpID?: string; name: string; userId: string; label?: string }>(body.id);
     const expectedRPID = kept.rpID || at.rpID;
-    const { verified, registrationInfo } = await verifyRegistrationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false }).catch(() => { throw new Refused(400, "That passkey didn't check out"); });
+    const { verified, registrationInfo } = await verifyRegistrationResponse({
+      response: body.response,
+      expectedChallenge: kept.challenge,
+      expectedOrigin: at.origin,
+      expectedRPID,
+      requireUserVerification: false,
+    }).catch(() => {
+      throw new Refused(400, "That passkey didn't check out");
+    });
     if (!verified || !registrationInfo) throw new Refused(400, "That passkey didn't check out");
     const { credential } = registrationInfo;
-    const { status, body: made } = await store.setUpOwner({ id: kept.userId, name: kept.name }, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: expectedRPID }, await sha256(env.SETUP_CODE!));
+    const { status, body: made } = await store.setUpOwner(
+      { id: kept.userId, name: kept.name },
+      { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: expectedRPID },
+      await sha256(env.SETUP_CODE!),
+    );
     if (status >= 400) throw new Refused(status, JSON.parse(made).error);
     const owner = JSON.parse(made) as { id: string; name: string };
     return start({ userId: owner.id, name: owner.name });
@@ -129,7 +170,16 @@ export async function signInStep(step: string, request: Request, env: Env, store
     const expectedRPID = kept.rpID || at.rpID;
     const acctPk = credId ? await store.passkey(credId) : null;
     if (acctPk && (await store.isOwner(acctPk.account))) {
-      const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: body.response, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: acctPk.id, publicKey: toBytes(acctPk.publicKey), counter: acctPk.counter } }).catch(() => { throw new Refused(403, "That passkey didn't check out"); });
+      const { verified, authenticationInfo } = await verifyAuthenticationResponse({
+        response: body.response,
+        expectedChallenge: kept.challenge,
+        expectedOrigin: at.origin,
+        expectedRPID,
+        requireUserVerification: false,
+        credential: { id: acctPk.id, publicKey: toBytes(acctPk.publicKey), counter: acctPk.counter },
+      }).catch(() => {
+        throw new Refused(403, "That passkey didn't check out");
+      });
       if (!verified) throw new Refused(403, "That passkey didn't check out");
       await store.usedPasskey(acctPk.id, authenticationInfo.newCounter, expectedRPID);
       const acct = await store.accountById(acctPk.account);
@@ -145,10 +195,13 @@ export async function signInStep(step: string, request: Request, env: Env, store
 // Lets a signed-in owner (primary or adopted) register a native passkey for the current domain and retire legacy ones.
 export async function ownerPasskeyStep(step: string, request: Request, env: Env, store: Store, who: Who): Promise<Response> {
   if (signInMode(env) !== "passkey") throw new Refused(404, "This site signs in with Cloudflare Access");
-  const url = new URL(request.url), at = passkeysFor(url, env);
-  const raw = await readBody(request, 20_000), body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
+  const url = new URL(request.url),
+    at = passkeysFor(url, env);
+  const raw = await readBody(request, 20_000),
+    body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
   const json = (value: unknown) => Response.json(value, { headers: { "cache-control": "no-store" } });
-  const ownerId = who.userId ?? (await store.owner())?.userId, account = ownerId ? await store.accountById(ownerId) : null;
+  const ownerId = who.userId ?? (await store.owner())?.userId,
+    account = ownerId ? await store.accountById(ownerId) : null;
   if (!account) throw new Refused(404, "No owner account found");
   const targetUser = { id: account.id, name: account.name };
 
@@ -168,11 +221,21 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
       authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
     });
     const id = random();
-    await store.putChallenge(`owner-passkey:${id}`, JSON.stringify({ challenge: options.challenge, rpID: at.rpID, label, userId: targetUser.id, until: Date.now() + MINUTES }), Date.now() + MINUTES);
+    await store.putChallenge(
+      `owner-passkey:${id}`,
+      JSON.stringify({ challenge: options.challenge, rpID: at.rpID, label, userId: targetUser.id, until: Date.now() + MINUTES }),
+      Date.now() + MINUTES,
+    );
     return json({ options, id });
   }
   if (step === "new") {
-    const kept = JSON.parse((await store.takeChallenge(`owner-passkey:${String(body.id)}`)) ?? "null") as { challenge: string; rpID: string; label: string; userId?: string; until: number } | null;
+    const kept = JSON.parse((await store.takeChallenge(`owner-passkey:${String(body.id)}`)) ?? "null") as {
+      challenge: string;
+      rpID: string;
+      label: string;
+      userId?: string;
+      until: number;
+    } | null;
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     if (kept.userId && kept.userId !== targetUser.id) throw new Refused(403, "That challenge belongs to another account");
     const { verified, registrationInfo } = await verifyRegistrationResponse({
@@ -181,10 +244,16 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
       expectedOrigin: at.origin,
       expectedRPID: kept.rpID,
       requireUserVerification: false,
-    }).catch(() => { throw new Refused(400, "That passkey didn't check out"); });
+    }).catch(() => {
+      throw new Refused(400, "That passkey didn't check out");
+    });
     if (!verified || !registrationInfo) throw new Refused(400, "That passkey didn't check out");
     const { credential } = registrationInfo;
-    const saved = await store.addPasskey(targetUser, { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID }, true);
+    const saved = await store.addPasskey(
+      targetUser,
+      { id: credential.id, publicKey: toText(credential.publicKey), counter: credential.counter, label: kept.label || "Owner passkey", rpId: kept.rpID },
+      true,
+    );
     const parsed = JSON.parse(saved.body);
     if (saved.status >= 400) throw new Refused(saved.status, parsed.error);
     const legacyAccountCount = at.legacyRpID ? await store.legacyPasskeyAccountCount(at.rpID) : 0;
