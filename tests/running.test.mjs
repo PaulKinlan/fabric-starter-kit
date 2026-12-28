@@ -14,18 +14,29 @@ before(async () => {
 after(() => site?.stop());
 
 const app = (fetchBody, more = "") => [{ path: "app/index.js", new: `export default { async fetch(request, { store }) { ${fetchBody} }, ${more} }` }];
-const fork = async (changes, note = "A test") => { const { text, isError } = await site.tool(key, "make_fork", { note, base: 1, changes }); assert.ok(!isError, text); return JSON.parse(text).id; };
+const fork = async (changes, note = "A test") => {
+  const { text, isError } = await site.tool(key, "make_fork", { note, base: 1, changes });
+  assert.ok(!isError, text);
+  return JSON.parse(text).id;
+};
 const offer = async (changes, note = "A test", base = 1, headers = {}) => (await site.post("/_fabric/pull-requests", { note, base, changes }, headers)).json();
 const decide = async (id, action, revision) => pat.form("pull", { id, action, revision: revision ?? (await site.pull(id)).revision ?? "" });
-const quickly = async (most, work) => { const start = Date.now(), done = await work(); assert.ok(Date.now() - start < most, `it took ${Date.now() - start} ms`); return done; };
+const quickly = async (most, work) => {
+  const start = Date.now(),
+    done = await work();
+  assert.ok(Date.now() - start < most, `it took ${Date.now() - start} ms`);
+  return done;
+};
 const SLOW = `await new Promise((go) => setTimeout(go, 1500)); return new Response("slow");`;
 
 test("code that hangs or never stops talking can't go live, and doesn't take the site with it", async () => {
-  const [hangs, floods] = await quickly(25_000, () => Promise.all([
-    pat.publish(app("return new Promise(() => {});"), 1),
-    pat.publish(app(`return new Response(new ReadableStream({ pull(to) { to.enqueue(new Uint8Array(1_000_000)); } }));`), 1),
-    site.get("/_fabric/admin", { cookie: pat.cookie }).then(({ status }) => assert.equal(status, 200)),
-  ]));
+  const [hangs, floods] = await quickly(25_000, () =>
+    Promise.all([
+      pat.publish(app("return new Promise(() => {});"), 1),
+      pat.publish(app(`return new Response(new ReadableStream({ pull(to) { to.enqueue(new Uint8Array(1_000_000)); } }));`), 1),
+      site.get("/_fabric/admin", { cookie: pat.cookie }).then(({ status }) => assert.equal(status, 200)),
+    ]),
+  );
   assert.deepEqual([hangs.status, floods.status], [422, 422]);
   assert.match((await hangs.json()).error, /longer than 10 seconds/);
   assert.equal(await site.live(), 1);
@@ -33,20 +44,32 @@ test("code that hangs or never stops talking can't go live, and doesn't take the
 });
 
 test("two visitors who open a new fork at once both find it filled, once", async () => {
-  const id = await fork(app(`return Response.json(await store.get("n") ?? null);`, `async seed(data, { store }) { await new Promise((go) => setTimeout(go, 300)); await store.put("n", (await store.get("n") ?? 0) + 1); }`));
+  const id = await fork(
+    app(
+      `return Response.json(await store.get("n") ?? null);`,
+      `async seed(data, { store }) { await new Promise((go) => setTimeout(go, 300)); await store.put("n", (await store.get("n") ?? 0) + 1); }`,
+    ),
+  );
   const seen = await Promise.all([1, 2, 3].map(() => site.get(`/_fabric/forks/${id}/`).then((answer) => answer.json())));
   assert.deepEqual(seen, [1, 1, 1]);
   assert.equal(await (await site.get(`/_fabric/forks/${id}/`)).json(), 1);
 });
 
 test("a fork that couldn't be filled is filled the next time", async () => {
-  const id = await fork(app(`return Response.json(await store.get("n") ?? null);`, `async seed(data, { store }) { if (!(await store.get("tried"))) { await store.put("tried", true); throw new Error("not yet"); } await store.put("n", 7); }`));
+  const id = await fork(
+    app(
+      `return Response.json(await store.get("n") ?? null);`,
+      `async seed(data, { store }) { if (!(await store.get("tried"))) { await store.put("tried", true); throw new Error("not yet"); } await store.put("n", 7); }`,
+    ),
+  );
   assert.equal((await site.get(`/_fabric/forks/${id}/`)).status, 500);
   assert.equal(await (await site.get(`/_fabric/forks/${id}/`)).json(), 7);
 });
 
 test("closing a pull request while it is being merged keeps it out", async () => {
-  const { id } = await offer(app(SLOW)), { revision } = await site.pull(id), before = await site.live();
+  const { id } = await offer(app(SLOW)),
+    { revision } = await site.pull(id),
+    before = await site.live();
   const merging = decide(id, "merge", revision);
   await new Promise((go) => setTimeout(go, 500));
   assert.equal((await decide(id, "close", revision)).status, 303);
@@ -56,7 +79,9 @@ test("closing a pull request while it is being merged keeps it out", async () =>
 });
 
 test("new code that arrives while the old is being merged isn't called merged", async () => {
-  const { id, statusUrl } = await offer(app(SLOW)), { revision } = await site.pull(id), before = await site.live();
+  const { id, statusUrl } = await offer(app(SLOW)),
+    { revision } = await site.pull(id),
+    before = await site.live();
   const merging = decide(id, "merge", revision);
   await new Promise((go) => setTimeout(go, 500));
   assert.equal((await site.post(new URL(statusUrl).pathname, { note: "Other", base: 1, changes: app(`return new Response("other");`) })).status, 201);
@@ -78,7 +103,8 @@ test("two merges at the same moment give two versions or one 409, and lose nothi
     assert.equal((await site.pull([a, b][i].id)).status, answers[i].status === 303 ? "merged" : "open");
   }
   // The same for two versions that were written against one base.
-  const base = await site.live(), published = await Promise.all(["x", "y"].map((name) => pat.publish([{ path: `app/${name}.txt`, new: name }], base)));
+  const base = await site.live(),
+    published = await Promise.all(["x", "y"].map((name) => pat.publish([{ path: `app/${name}.txt`, new: name }], base)));
   assert.deepEqual(published.map(({ status }) => status).sort(), [200, 409]);
   assert.equal(await site.live(), base + 1);
 });
@@ -86,7 +112,8 @@ test("two merges at the same moment give two versions or one 409, and lose nothi
 test("the private address changes the code of a fork, and not whose it is", async () => {
   const [ann, eve] = [await site.makeAccount("Ann"), await site.makeAccount("Eve")];
   const page = (who) => ({ cookie: who.cookie, origin: site.site });
-  const mine = await (await site.post("/_fabric/forks", { note: "Ann's", base: 1, changes: app(`return new Response("a");`) }, page(ann))).json(), at = new URL(mine.statusUrl).pathname;
+  const mine = await (await site.post("/_fabric/forks", { note: "Ann's", base: 1, changes: app(`return new Response("a");`) }, page(ann))).json(),
+    at = new URL(mine.statusUrl).pathname;
   assert.equal((await site.pull(mine.id)).by, "Ann");
   const update = (headers) => site.post(at, { note: "New", base: 1, changes: app(`return new Response("b");`) }, headers);
   assert.equal((await update(page(eve))).status, 403, "another account");
@@ -104,7 +131,10 @@ test("limits count bytes, and hidden names are refused", async () => {
 });
 
 test("an agent gets the scopes it asked for, or none", async () => {
-  const ask = async (scopes) => { const answer = await site.post("/_fabric/agents/register", { name: "bot", ...(scopes !== undefined && { scopes }) }); return [answer.status, (await answer.json()).scopes]; };
+  const ask = async (scopes) => {
+    const answer = await site.post("/_fabric/agents/register", { name: "bot", ...(scopes !== undefined && { scopes }) });
+    return [answer.status, (await answer.json()).scopes];
+  };
   assert.deepEqual(await ask(["inbox"]), [201, ["inbox"]]);
   assert.deepEqual(await ask(undefined), [201, ["inbox", "forks", "pull-requests"]]);
   for (const wrong of [[], ["bogus"], ["inbox", "bogus"], "inbox", [["inbox"]]]) assert.equal((await ask(wrong))[0], 400, JSON.stringify(wrong));
@@ -112,7 +142,13 @@ test("an agent gets the scopes it asked for, or none", async () => {
 
 test("the owner page stays small, whatever strangers send", async () => {
   const text = `${"a line of a long file\n".repeat(20_000)}`;
-  const { id } = await offer([{ path: "app/big.txt", new: text }, { path: "app/small.txt", new: "a small one" }], "A big one");
+  const { id } = await offer(
+    [
+      { path: "app/big.txt", new: text },
+      { path: "app/small.txt", new: "a small one" },
+    ],
+    "A big one",
+  );
   const page = await pat.page();
   assert.ok(page.length < 1_000_000, `${page.length}`);
   assert.match(page, new RegExp(`Too long to show here: <code>app/big.txt</code>. <a href="/_fabric/changes/${id}">`));
@@ -120,14 +156,18 @@ test("the owner page stays small, whatever strangers send", async () => {
 });
 
 test("an app that answers every address doesn't hide /llms.txt", async () => {
-  assert.equal((await pat.publish(app(`return new Response("<h1>Everything</h1>", { headers: { "content-type": "text/html" } });`), await site.live())).status, 200);
+  assert.equal(
+    (await pat.publish(app(`return new Response("<h1>Everything</h1>", { headers: { "content-type": "text/html" } });`), await site.live())).status,
+    200,
+  );
   assert.match(await (await site.get("/llms.txt")).text(), /_fabric\/pull-requests/);
   await pat.publish(app(`return new Response("my own words", { headers: { "content-type": "text/plain" } });`), await site.live());
   assert.equal(await (await site.get("/llms.txt")).text(), "my own words", "one that has its own keeps it");
 });
 
 test("a fork says where its own /_fabric is, and who may read its inbox", async () => {
-  const id = await fork(app(`return new Response("<head></head><h1>Hi</h1>", { headers: { "content-type": "text/html" } });`)), own = `/_fabric/forks/${id}/_fabric`;
+  const id = await fork(app(`return new Response("<head></head><h1>Hi</h1>", { headers: { "content-type": "text/html" } });`)),
+    own = `/_fabric/forks/${id}/_fabric`;
   const page = await site.get(`/_fabric/forks/${id}/`);
   assert.equal(page.headers.get("link"), `<${own}>; rel="fabric"`);
   assert.match(await page.text(), new RegExp(`<link rel="fabric" href="${own}">`));
@@ -136,16 +176,32 @@ test("a fork says where its own /_fabric is, and who may read its inbox", async 
   assert.equal((await site.get(new URL(about.app).pathname)).status, 200);
   const stranger = await site.get(`${own}/inbox`);
   assert.deepEqual([stranger.status, stranger.headers.get("access-control-allow-origin")], [401, "*"], "anyone may read that it needs a sign-in");
-  const bob = await site.makeAccount("Bob"), { claimCode } = await (await bob.step("claim-code")).json(), { token } = await (await site.post("/_fabric/agents/claim", { claimCode, name: "bob-bot" })).json();
-  const theirs = await (await site.post("/_fabric/forks", { note: "Bob's", base: 1, changes: app(`return new Response("b");`) }, { authorization: `Bearer ${token}` })).json();
+  const bob = await site.makeAccount("Bob"),
+    { claimCode } = await (await bob.step("claim-code")).json(),
+    { token } = await (await site.post("/_fabric/agents/claim", { claimCode, name: "bob-bot" })).json();
+  const theirs = await (
+    await site.post("/_fabric/forks", { note: "Bob's", base: 1, changes: app(`return new Response("b");`) }, { authorization: `Bearer ${token}` })
+  ).json();
   const inbox = await site.get(`/_fabric/forks/${theirs.id}/_fabric/inbox`, { authorization: `Bearer ${token}` });
   assert.equal(inbox.status, 200);
   assert.equal(inbox.headers.get("access-control-allow-origin"), null);
 });
 
 test("pages that look the same to everyone can be read by other sites, and those of one person can't", async () => {
-  const dan = await site.makeAccount("Dan"), allowed = async (path, headers) => (await site.get(path, { accept: "text/html", ...headers })).headers.get("access-control-allow-origin");
-  for (const path of ["/_fabric/try", "/_fabric/fork", "/_fabric/forks", "/_fabric/changes", "/_fabric/versions/1", "/_fabric/agents/pair", "/_fabric/voice", "/_fabric/account", "/_fabric/reports"]) assert.equal(await allowed(path), "*", path);
+  const dan = await site.makeAccount("Dan"),
+    allowed = async (path, headers) => (await site.get(path, { accept: "text/html", ...headers })).headers.get("access-control-allow-origin");
+  for (const path of [
+    "/_fabric/try",
+    "/_fabric/fork",
+    "/_fabric/forks",
+    "/_fabric/changes",
+    "/_fabric/versions/1",
+    "/_fabric/agents/pair",
+    "/_fabric/voice",
+    "/_fabric/account",
+    "/_fabric/reports",
+  ])
+    assert.equal(await allowed(path), "*", path);
   assert.equal(await allowed("/_fabric/account", { cookie: dan.cookie }), null);
   assert.equal(await allowed("/_fabric/admin", { cookie: pat.cookie }), null);
   const voice = await site.get("/_fabric/voice");
@@ -153,20 +209,49 @@ test("pages that look the same to everyone can be read by other sites, and those
 });
 
 test("a source address leads to the files of the source and to nothing else", async () => {
-  const { request } = await import("node:http"), { port } = site;
+  const { request } = await import("node:http"),
+    { port } = site;
   // fetch() tidies "../" away before it asks, so this asks by hand.
-  const raw = (path) => new Promise((resolve, no) => request({ port, host: "localhost", path }, async (answer) => { let text = ""; for await (const part of answer) text += part; resolve(/root:|"name"/.test(text) ? `leaked ${path}` : answer.statusCode); }).once("error", no).end());
+  const raw = (path) =>
+    new Promise((resolve, no) =>
+      request({ port, host: "localhost", path }, async (answer) => {
+        let text = "";
+        for await (const part of answer) text += part;
+        resolve(/root:|"name"/.test(text) ? `leaked ${path}` : answer.statusCode);
+      })
+        .once("error", no)
+        .end(),
+    );
   const id = await fork([{ path: "app/note.txt", new: "x" }]);
-  for (const at of ["/_fabric/source/live/", `/_fabric/forks/${id}/_fabric/source/`]) for (const path of [".env", ".dev.vars", "%2e%2e%2f%2e%2e%2fpackage.json", "..%2fwrangler.jsonc", "app/..%2f..%2f.env", "%E0%A4%A", "%00", "__proto__", "constructor", "node_modules/wrangler/package.json"]) assert.equal(await raw(at + path), 404, at + path);
+  for (const at of ["/_fabric/source/live/", `/_fabric/forks/${id}/_fabric/source/`])
+    for (const path of [
+      ".env",
+      ".dev.vars",
+      "%2e%2e%2f%2e%2e%2fpackage.json",
+      "..%2fwrangler.jsonc",
+      "app/..%2f..%2f.env",
+      "%E0%A4%A",
+      "%00",
+      "__proto__",
+      "constructor",
+      "node_modules/wrangler/package.json",
+    ])
+      assert.equal(await raw(at + path), 404, at + path);
   // These leave /_fabric/source, so the app answers them. What counts is that no file comes with it.
-  for (const path of ["../../.env", "../../../../etc/passwd", "../../../package.json"]) assert.equal(typeof await raw(`/_fabric/source/live/${path}`), "number", path);
-  const files = await (await site.get("/_fabric/source/live")).json(), body = Buffer.from(await (await site.get("/_fabric/source/live/package.json")).arrayBuffer());
+  for (const path of ["../../.env", "../../../../etc/passwd", "../../../package.json"])
+    assert.equal(typeof (await raw(`/_fabric/source/live/${path}`)), "number", path);
+  const files = await (await site.get("/_fabric/source/live")).json(),
+    body = Buffer.from(await (await site.get("/_fabric/source/live/package.json")).arrayBuffer());
   assert.equal(sha(body).toString("hex"), files["package.json"]);
 });
 
 test("the twenty-first change in a day from one network gets 429, and other networks go on", async () => {
-  const from = (network, path = "/_fabric/pull-requests", body = "Words") => site.post(path, body, { "cf-connecting-ip": network }).then(({ status }) => status);
-  for (const [path, good] of [["/_fabric/pull-requests", 201], ["/_fabric/inbox", 202]]) {
+  const from = (network, path = "/_fabric/pull-requests", body = "Words") =>
+    site.post(path, body, { "cf-connecting-ip": network }).then(({ status }) => status);
+  for (const [path, good] of [
+    ["/_fabric/pull-requests", 201],
+    ["/_fabric/inbox", 202],
+  ]) {
     const answers = [];
     for (let n = 0; n < 21; n++) answers.push(await from("203.0.113.9", path));
     assert.deepEqual(answers, [...Array(20).fill(good), 429], path);
@@ -179,18 +264,36 @@ test("the twenty-first change in a day from one network gets 429, and other netw
 });
 
 test("the file with everything about someone has what the kernel keeps, and no key", async () => {
-  const eve = await site.makeAccount("Eve", undefined, "203.0.113.40"), other = await site.makeAccount("Other", undefined, "203.0.113.41");
-  const { token } = await (await eve.step("agent-create", { name: "Eve's helper" })).json(), json = { "content-type": "application/json" };
-  const sent = await site.post("/_fabric/pull-requests", { note: "Eve's idea", base: 1, changes: app("return new Response('eve');") }, { ...json, authorization: `Bearer ${token}` }), { id, statusUrl } = await sent.json();
+  const eve = await site.makeAccount("Eve", undefined, "203.0.113.40"),
+    other = await site.makeAccount("Other", undefined, "203.0.113.41");
+  const { token } = await (await eve.step("agent-create", { name: "Eve's helper" })).json(),
+    json = { "content-type": "application/json" };
+  const sent = await site.post(
+      "/_fabric/pull-requests",
+      { note: "Eve's idea", base: 1, changes: app("return new Response('eve');") },
+      { ...json, authorization: `Bearer ${token}` },
+    ),
+    { id, statusUrl } = await sent.json();
   assert.equal(sent.status, 201);
   assert.equal((await site.post(`/_fabric/forks/${id}/_fabric/inbox`, "Hello Eve", { cookie: other.cookie, origin: site.site })).status, 202);
   assert.equal((await site.post("/_fabric/inbox", "From Eve", { authorization: `Bearer ${token}` })).status, 202);
 
-  const take = async ({ cookie }) => (await site.get("/_fabric/account/data", { cookie })).text(), text = await take(eve), { account, kernel, mine } = JSON.parse(text);
+  const take = async ({ cookie }) => (await site.get("/_fabric/account/data", { cookie })).text(),
+    text = await take(eve),
+    { account, kernel, mine } = JSON.parse(text);
   assert.ok(account.passkeys === 1 && mine);
-  assert.deepEqual(kernel.passkeys.map(({ id }) => id), [eve.key.id]);
-  assert.deepEqual(kernel.agents.map(({ name, revoked }) => [name, revoked]), [["Eve's helper", null]]);
-  assert.deepEqual(kernel.forks.map((fork) => [fork.id, fork.note, fork.status, fork.agent]), [[id, "Eve's idea", "open", "Eve's helper"]]);
+  assert.deepEqual(
+    kernel.passkeys.map(({ id }) => id),
+    [eve.key.id],
+  );
+  assert.deepEqual(
+    kernel.agents.map(({ name, revoked }) => [name, revoked]),
+    [["Eve's helper", null]],
+  );
+  assert.deepEqual(
+    kernel.forks.map((fork) => [fork.id, fork.note, fork.status, fork.agent]),
+    [[id, "Eve's idea", "open", "Eve's helper"]],
+  );
   assert.deepEqual([kernel.messages.sent.map(({ body }) => body), kernel.messages.received.map(({ body }) => body)], [["From Eve"], ["Hello Eve"]]);
   assert.ok(!text.includes(token) && !text.includes(statusUrl.split("/").at(-1)) && !/public_?key|token|conversation/i.test(JSON.stringify(kernel)));
   const theirs = JSON.parse(await take(other)).kernel;

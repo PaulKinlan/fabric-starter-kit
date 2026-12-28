@@ -1,13 +1,18 @@
 // Passkeys, connected agents, and data on the account page.
 import { backTo } from "./links.js";
 
-const problem = document.querySelector("#problem"), on = (id, event, work) => document.querySelector(id)?.addEventListener(event, work);
+const problem = document.querySelector("#problem"),
+  on = (id, event, work) => document.querySelector(id)?.addEventListener(event, work);
 const qs = new URLSearchParams(location.search);
 const claimParam = qs.get("claim");
 const back = qs.get("back") ?? (claimParam ? `/_fabric/account?claim=${encodeURIComponent(claimParam)}` : "/");
 const home = backTo(back, location.origin);
 const send = async (step, body) => {
-  const response = await fetch(`/_fabric/account/${step}`, { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body ?? {}) });
+  const response = await fetch(`/_fabric/account/${step}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body ?? {}),
+  });
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   return answer;
@@ -15,8 +20,19 @@ const send = async (step, body) => {
 const trying = (work, next) => async (event) => {
   event.preventDefault();
   problem.textContent = "";
-  try { const said = await work(event); if (next) location.assign(next); else if (said) problem.textContent = said; } catch (error) {
-    problem.textContent = error.name === "SecurityError" ? "This browser can't use the site's passkeys at this address. Open the site's first address instead." : error.name === "NotAllowedError" ? "No passkey was used. Try again." : error.name === "InvalidStateError" ? "This device already has a passkey for the account." : error.message;
+  try {
+    const said = await work(event);
+    if (next) location.assign(next);
+    else if (said) problem.textContent = said;
+  } catch (error) {
+    problem.textContent =
+      error.name === "SecurityError"
+        ? "This browser can't use the site's passkeys at this address. Open the site's first address instead."
+        : error.name === "NotAllowedError"
+          ? "No passkey was used. Try again."
+          : error.name === "InvalidStateError"
+            ? "This device already has a passkey for the account."
+            : error.message;
   }
 };
 const create = async (body) => {
@@ -25,17 +41,29 @@ const create = async (body) => {
   return send("new", { id, response: passkey.toJSON() });
 };
 
-on("#make", "submit", trying((event) => create(Object.fromEntries(new FormData(event.target))), home));
-on("#enter", "click", trying(async () => {
-  const { options, id } = await send("options", {});
-  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
-  await send("check", { id, response: passkey.toJSON() });
-}, home));
-on("#enter-legacy", "click", trying(async () => {
-  const { options, id } = await send("options", { mode: "legacy" });
-  const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
-  await send("check", { id, response: passkey.toJSON() });
-}, home));
+on(
+  "#make",
+  "submit",
+  trying((event) => create(Object.fromEntries(new FormData(event.target))), home),
+);
+on(
+  "#enter",
+  "click",
+  trying(async () => {
+    const { options, id } = await send("options", {});
+    const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+    await send("check", { id, response: passkey.toJSON() });
+  }, home),
+);
+on(
+  "#enter-legacy",
+  "click",
+  trying(async () => {
+    const { options, id } = await send("options", { mode: "legacy" });
+    const passkey = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+    await send("check", { id, response: passkey.toJSON() });
+  }, home),
+);
 const passkeyList = document.querySelector("#passkey-list");
 const passkeySummary = document.querySelector("#passkey-summary");
 const passkeyLabelInput = document.querySelector("#passkey-label");
@@ -46,9 +74,10 @@ const syncPasskeyUI = () => {
   if (!passkeyList) return;
   const buttons = [...passkeyList.querySelectorAll("button[data-remove-passkey]")];
   if (passkeySummary) {
-    passkeySummary.textContent = buttons.length <= 1
-      ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device."
-      : `You have ${buttons.length} passkeys.`;
+    passkeySummary.textContent =
+      buttons.length <= 1
+        ? "You have one passkey. If you lose it, nobody can let you back in, so add another on a second device."
+        : `You have ${buttons.length} passkeys.`;
   }
   for (const btn of buttons) btn.hidden = buttons.length <= 1;
 };
@@ -100,74 +129,109 @@ passkeyList?.addEventListener("click", async (event) => {
     problem.textContent = error.message;
   }
 });
-on("#another", "click", trying(async () => {
-  const label = passkeyLabelInput?.value ?? "";
-  const out = await create({ label });
-  if (out?.passkey && passkeyList) {
-    passkeyList.append(makePasskeyItem(out.passkey));
-    syncPasskeyUI();
-  }
-  if (migrateBanner) migrateBanner.hidden = true;
-  if (passkeyLabelInput) passkeyLabelInput.value = "";
-  return "Added. Any listed passkey opens this account now.";
-}));
-on("#migrate-passkey", "click", trying(async () => {
-  const out = await create({ label: passkeyLabelInput?.value ?? "" });
-  if (out?.passkey && passkeyList) {
-    passkeyList.append(makePasskeyItem(out.passkey));
-    syncPasskeyUI();
-  }
-  if (migrateBanner) migrateBanner.hidden = true;
-  if (passkeyLabelInput) passkeyLabelInput.value = "";
-  return `Created a passkey for ${passkeyHost}. Once you've tested it, you can remove the legacy passkey below.`;
-}));
-on("#rename", "submit", trying((event) => send("name", Object.fromEntries(new FormData(event.target))), "/_fabric/account"));
-on("#bring", "submit", trying(async (event) => {
-  const { kept } = await send("import", await event.target.elements.file.files[0].text());
-  return `Brought in ${kept} ${kept === 1 ? "entry" : "entries"}.`;
-}));
-on("#leave", "click", trying(() => send("sign-out"), "/"));
-on("#delete", "submit", trying(() => send("delete"), "/"));
+on(
+  "#another",
+  "click",
+  trying(async () => {
+    const label = passkeyLabelInput?.value ?? "";
+    const out = await create({ label });
+    if (out?.passkey && passkeyList) {
+      passkeyList.append(makePasskeyItem(out.passkey));
+      syncPasskeyUI();
+    }
+    if (migrateBanner) migrateBanner.hidden = true;
+    if (passkeyLabelInput) passkeyLabelInput.value = "";
+    return "Added. Any listed passkey opens this account now.";
+  }),
+);
+on(
+  "#migrate-passkey",
+  "click",
+  trying(async () => {
+    const out = await create({ label: passkeyLabelInput?.value ?? "" });
+    if (out?.passkey && passkeyList) {
+      passkeyList.append(makePasskeyItem(out.passkey));
+      syncPasskeyUI();
+    }
+    if (migrateBanner) migrateBanner.hidden = true;
+    if (passkeyLabelInput) passkeyLabelInput.value = "";
+    return `Created a passkey for ${passkeyHost}. Once you've tested it, you can remove the legacy passkey below.`;
+  }),
+);
+on(
+  "#rename",
+  "submit",
+  trying((event) => send("name", Object.fromEntries(new FormData(event.target))), "/_fabric/account"),
+);
+on(
+  "#bring",
+  "submit",
+  trying(async (event) => {
+    const { kept } = await send("import", await event.target.elements.file.files[0].text());
+    return `Brought in ${kept} ${kept === 1 ? "entry" : "entries"}.`;
+  }),
+);
+on(
+  "#leave",
+  "click",
+  trying(() => send("sign-out"), "/"),
+);
+on(
+  "#delete",
+  "submit",
+  trying(() => send("delete"), "/"),
+);
 
-on("#agent-approve", "click", trying(async (event) => {
-  const card = document.querySelector("#agent-claim-card");
-  const claimId = card?.dataset.claimId;
-  if (!claimId) return "";
-  const button = event.currentTarget; // The event forgets it at the first await.
-  button.disabled = true;
-  const out = await send("agent-approve", { claimId }).catch((error) => { button.disabled = false; throw error; });
-  const box = document.querySelector("#agent-claim-result");
-  const codeEl = document.createElement("code");
-  codeEl.textContent = out.code;
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.textContent = "Copy code";
-  copyBtn.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(out.code).catch(() => {});
-    copyBtn.textContent = "Copied";
-  });
-  box.replaceChildren("Approved. Give this confirmation code to your agent: ", codeEl, " ", copyBtn);
-  return "";
-}));
+on(
+  "#agent-approve",
+  "click",
+  trying(async (event) => {
+    const card = document.querySelector("#agent-claim-card");
+    const claimId = card?.dataset.claimId;
+    if (!claimId) return "";
+    const button = event.currentTarget; // The event forgets it at the first await.
+    button.disabled = true;
+    const out = await send("agent-approve", { claimId }).catch((error) => {
+      button.disabled = false;
+      throw error;
+    });
+    const box = document.querySelector("#agent-claim-result");
+    const codeEl = document.createElement("code");
+    codeEl.textContent = out.code;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.textContent = "Copy code";
+    copyBtn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(out.code).catch(() => {});
+      copyBtn.textContent = "Copied";
+    });
+    box.replaceChildren("Approved. Give this confirmation code to your agent: ", codeEl, " ", copyBtn);
+    return "";
+  }),
+);
 
-on("#agent-create", "submit", trying(async (event) => {
-  const data = Object.fromEntries(new FormData(event.target));
-  const out = await send("agent-create", { name: data.name });
-  const box = document.querySelector("#agent-created");
-  const tokenEl = document.createElement("code");
-  tokenEl.textContent = out.token;
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.textContent = "Copy token";
-  copyBtn.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(out.token).catch(() => {});
-    copyBtn.textContent = "Copied";
-  });
-  box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer or connect to /_fabric/mcp): `, tokenEl, " ", copyBtn);
-  event.target.reset();
-  refreshActivity();
-  return "";
-}));
+on(
+  "#agent-create",
+  "submit",
+  trying(async (event) => {
+    const data = Object.fromEntries(new FormData(event.target));
+    const out = await send("agent-create", { name: data.name });
+    const box = document.querySelector("#agent-created");
+    const tokenEl = document.createElement("code");
+    tokenEl.textContent = out.token;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.textContent = "Copy token";
+    copyBtn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(out.token).catch(() => {});
+      copyBtn.textContent = "Copied";
+    });
+    box.replaceChildren(`Token for ${out.agentName} (shown once — pass as Authorization: Bearer or connect to /_fabric/mcp): `, tokenEl, " ", copyBtn);
+    event.target.reset();
+    refreshActivity();
+    return "";
+  }),
+);
 
 const agentList = document.querySelector("#agent-list");
 const initialAgentIds = new Set([...document.querySelectorAll("[data-revoke-agent]")].map((el) => el.dataset.revokeAgent));
@@ -190,32 +254,34 @@ const renderAgentList = (agents) => {
     agentList.replaceChildren(makeEmptyAgentItem());
     return;
   }
-  agentList.replaceChildren(...agents.map((a) => {
-    const li = document.createElement("li");
-    const info = document.createElement("div");
-    const strong = document.createElement("strong");
-    strong.textContent = a.name;
-    const meta = document.createElement("span");
-    meta.append((a.scopes || []).join(", "), ", since ");
-    const sinceTime = document.createElement("time");
-    sinceTime.textContent = formatUtc(a.at);
-    meta.append(sinceTime);
-    if (a.lastUsed) {
-      meta.append(", used ");
-      const usedTime = document.createElement("time");
-      usedTime.textContent = formatUtc(a.lastUsed);
-      meta.append(usedTime);
-    }
-    if (a.lastAction) meta.append(` — ${a.lastAction}`);
-    info.append(strong, " ", meta);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "quiet";
-    btn.dataset.revokeAgent = a.id;
-    btn.textContent = "Revoke";
-    li.append(info, " ", btn);
-    return li;
-  }));
+  agentList.replaceChildren(
+    ...agents.map((a) => {
+      const li = document.createElement("li");
+      const info = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = a.name;
+      const meta = document.createElement("span");
+      meta.append((a.scopes || []).join(", "), ", since ");
+      const sinceTime = document.createElement("time");
+      sinceTime.textContent = formatUtc(a.at);
+      meta.append(sinceTime);
+      if (a.lastUsed) {
+        meta.append(", used ");
+        const usedTime = document.createElement("time");
+        usedTime.textContent = formatUtc(a.lastUsed);
+        meta.append(usedTime);
+      }
+      if (a.lastAction) meta.append(` — ${a.lastAction}`);
+      info.append(strong, " ", meta);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quiet";
+      btn.dataset.revokeAgent = a.id;
+      btn.textContent = "Revoke";
+      li.append(info, " ", btn);
+      return li;
+    }),
+  );
 };
 
 agentList?.addEventListener("click", async (event) => {
@@ -255,7 +321,10 @@ let refreshTimer = 0;
 let autoOpenNotice = null;
 const forkKey = (f) => `${f.id}:${f.revision ?? ""}`;
 const cancelAutoRefresh = () => {
-  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = 0;
+  }
   autoOpenNotice = null;
 };
 addEventListener("pagehide", cancelAutoRefresh);
@@ -318,8 +387,13 @@ const updatePrompt = () => {
 // The Navigation API intentionally doesn't expose external protocol handler failures (anti-fingerprinting).
 const launchWithFallback = (protoUrl, fallbackUrl, onFallback) => {
   let left = false;
-  const markLeft = () => { left = true; cleanup(); };
-  const onVisibility = () => { if (document.hidden) markLeft(); };
+  const markLeft = () => {
+    left = true;
+    cleanup();
+  };
+  const onVisibility = () => {
+    if (document.hidden) markLeft();
+  };
   const cleanup = () => {
     clearTimeout(timer);
     removeEventListener("blur", markLeft);
@@ -365,14 +439,19 @@ const syncPromptWantSize = () => {
   promptWant.style.height = "auto";
   promptWant.style.height = `${Math.min(promptWant.scrollHeight, 260)}px`;
 };
-promptWant?.addEventListener("input", () => { syncPromptWantSize(); updatePrompt(); });
+promptWant?.addEventListener("input", () => {
+  syncPromptWantSize();
+  updatePrompt();
+});
 syncPromptWantSize();
 
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const promptVoiceBtn = document.querySelector("#prompt-voice-btn");
 const promptVoiceLabel = promptVoiceBtn?.querySelector(".voice-label");
 const promptVoiceStatus = document.querySelector("#prompt-voice-status");
-let promptVoiceRec = null, promptVoiceActive = false, promptVoicePrefix = "";
+let promptVoiceRec = null,
+  promptVoiceActive = false,
+  promptVoicePrefix = "";
 const setPromptVoiceUI = (active, status = "") => {
   promptVoiceActive = active;
   promptVoiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
@@ -385,7 +464,11 @@ if (promptVoiceBtn && promptWant && SpeechRec) {
   promptVoiceBtn.hidden = false;
   promptVoiceBtn.addEventListener("click", () => {
     if (promptVoiceActive && promptVoiceRec) {
-      try { promptVoiceRec.stop(); } catch {}
+      try {
+        promptVoiceRec.stop();
+      } catch {
+        /* stopping twice throws */
+      }
       return;
     }
     const existing = promptWant.value.trimEnd();
@@ -396,7 +479,8 @@ if (promptVoiceBtn && promptWant && SpeechRec) {
     promptVoiceRec.lang = navigator.language || "en-US";
     promptVoiceRec.onstart = () => setPromptVoiceUI(true, "Listening… speak now.");
     promptVoiceRec.onresult = (event) => {
-      let finalText = "", interimText = "";
+      let finalText = "",
+        interimText = "";
       for (let i = 0; i < event.results.length; i++) {
         const res = event.results[i];
         const t = res[0]?.transcript ?? "";
@@ -416,35 +500,49 @@ if (promptVoiceBtn && promptWant && SpeechRec) {
       promptVoiceRec = null;
       setPromptVoiceUI(false, "");
     };
-    try { promptVoiceRec.start(); } catch (err) { setPromptVoiceUI(false, err?.message || "Could not start microphone."); }
+    try {
+      promptVoiceRec.start();
+    } catch (err) {
+      setPromptVoiceUI(false, err?.message || "Could not start microphone.");
+    }
   });
 }
 
-on("#prompt-mint", "click", trying(async (event) => {
-  const btn = event.currentTarget;
-  btn.disabled = true;
-  try {
-    const out = await send("claim-code", {});
-    activeClaimCode = out.claimCode;
-    activeClaimId = out.claimId || "";
-    activeAccountId = out.accountId;
-    activeAccountName = out.accountName;
-    updatePrompt();
-    if (promptBox) promptBox.hidden = false;
-    copiedFromPage = true;
-    startPromptCountdown(out.expiresAt || Date.now() + 15 * 60_000);
-    if (promptStatus) promptStatus.textContent = "Claim code ready (single-use).";
-  } finally {
-    btn.disabled = false;
-  }
-  return "";
-}));
+on(
+  "#prompt-mint",
+  "click",
+  trying(async (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    try {
+      const out = await send("claim-code", {});
+      activeClaimCode = out.claimCode;
+      activeClaimId = out.claimId || "";
+      activeAccountId = out.accountId;
+      activeAccountName = out.accountName;
+      updatePrompt();
+      if (promptBox) promptBox.hidden = false;
+      copiedFromPage = true;
+      startPromptCountdown(out.expiresAt || Date.now() + 15 * 60_000);
+      if (promptStatus) promptStatus.textContent = "Claim code ready (single-use).";
+    } finally {
+      btn.disabled = false;
+    }
+    return "";
+  }),
+);
 
 on("#prompt-copy", "click", async () => {
   if (!promptText) return;
   copiedFromPage = true;
   promptText.select();
-  const ok = await navigator.clipboard.writeText(promptText.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  const ok = await navigator.clipboard
+    .writeText(promptText.value)
+    .then(
+      () => true,
+      () => document.execCommand("copy"),
+    )
+    .catch(() => false);
   if (promptStatus) promptStatus.textContent = ok ? "Copied. Paste it to your agent." : "Copy the selected prompt.";
 });
 
@@ -465,14 +563,20 @@ if (liveBox) {
       baselineLiveVersion = data.liveVersion;
       copiedFromPage = false;
       autoOpenNotice = { label: "New live version published — refreshing…" };
-      refreshTimer = setTimeout(() => { refreshTimer = 0; location.reload(); }, 800);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = 0;
+        location.reload();
+      }, 800);
     } else if (copiedFromPage && newForks.length && !promptVoiceActive && !refreshTimer) {
       const fresh = newForks[0];
       baselineForkKeys.add(forkKey(fresh));
       copiedFromPage = false;
       const title = (fresh.note || "Untitled").trim().split("\n")[0].slice(0, 80);
       autoOpenNotice = { label: `Submitted ${title} — opening now…` };
-      refreshTimer = setTimeout(() => { refreshTimer = 0; location.assign(fresh.url); }, 1200);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = 0;
+        location.assign(fresh.url);
+      }, 1200);
     }
 
     const nodes = [];
@@ -615,14 +719,19 @@ if (liveBox) {
     try {
       const res = await fetch("/_fabric/account/activity", { headers: { accept: "application/json" } });
       if (res.ok) renderLive(await res.json());
-    } catch {}
-    finally { polling = false; }
+    } catch {
+      /* offline, or the page is closed; the next poll tries again */
+    } finally {
+      polling = false;
+    }
   };
 
   refreshActivity = pollActivity;
   pollActivity();
   setInterval(pollActivity, 3000);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollActivity(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") pollActivity();
+  });
 }
 
 document.querySelector("#fork-inbox")?.addEventListener("submit", async (event) => {

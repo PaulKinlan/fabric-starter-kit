@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyChanges, buildPackfile, diffText, gitObject, inflateLooseGitObject, isPath, mergeText, parsePktLines, pktLine, readBytes, readChanges, sameTag, senderOf } from "../kernel/core.ts";
+import {
+  applyChanges,
+  buildPackfile,
+  diffText,
+  gitObject,
+  inflateLooseGitObject,
+  isPath,
+  mergeText,
+  parsePktLines,
+  pktLine,
+  readBytes,
+  readChanges,
+  sameTag,
+  senderOf,
+} from "../kernel/core.ts";
 
 test("paths stay inside the source", () => {
   for (const good of ["app/index.js", "README.md", ".gitignore"]) assert.ok(isPath(good), good);
@@ -39,7 +53,12 @@ test("a network counts as one sender, however its address is written", () => {
 
 test("reading stops at the limit, and doesn't take the rest first", async () => {
   let given = 0;
-  const endless = new ReadableStream({ pull(controller) { given++; controller.enqueue(new Uint8Array(1000)); } });
+  const endless = new ReadableStream({
+    pull(controller) {
+      given++;
+      controller.enqueue(new Uint8Array(1000));
+    },
+  });
   await assert.rejects(readBytes(endless, 5000), { status: 413 });
   assert.ok(given < 10, `${given} parts`);
   assert.equal((await readBytes(new Response("héllo").body, 100)).length, 6);

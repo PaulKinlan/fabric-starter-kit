@@ -18,7 +18,10 @@ const showToken = (container, label, token) => {
   copyBtn.className = "ide-btn";
   copyBtn.textContent = "Copy token";
   copyBtn.addEventListener("click", async () => {
-    const ok = await navigator.clipboard.writeText(token).then(() => true, () => false);
+    const ok = await navigator.clipboard.writeText(token).then(
+      () => true,
+      () => false,
+    );
     copyBtn.textContent = ok ? "Copied" : "Select & copy";
   });
   container.replaceChildren(`${label} (shown once — pass as Authorization: Bearer or at /_fabric/mcp): `, codeEl, " ", copyBtn);
@@ -54,7 +57,11 @@ confirmForm?.addEventListener("submit", async (event) => {
   problem.textContent = "";
   const code = String(new FormData(confirmForm).get("code") || "").trim();
   try {
-    const res = await fetch("/_fabric/agents/confirm", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ agentId: pendingAgentId, code }) });
+    const res = await fetch("/_fabric/agents/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agentId: pendingAgentId, code }),
+    });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || "Confirmation failed");
     showToken(confirmResult, `Paired ${body.agentName} with ${body.account.name}`, body.token);
@@ -68,7 +75,11 @@ claimForm?.addEventListener("submit", async (event) => {
   problem.textContent = "";
   const data = Object.fromEntries(new FormData(claimForm));
   try {
-    const res = await fetch("/_fabric/agents/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ claimCode: String(data.claimCode || "").trim(), name: String(data.name || "").trim() }) });
+    const res = await fetch("/_fabric/agents/claim", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ claimCode: String(data.claimCode || "").trim(), name: String(data.name || "").trim() }),
+    });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || "Claim failed");
     showToken(claimResult, `Paired ${body.agentName} with ${body.account.name}`, body.token);
