@@ -15,7 +15,9 @@ const files = {
 const escape = (value) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export default {
-  async fetch(request, { user } = {}) {
+  async fetch(request, { user: someone } = {}) {
+    // A fork in a browser has a "You" that no account belongs to, so nothing here can make a code for it.
+    const user = /^[0-9a-f-]{36}$/.test(someone?.id) ? someone : null;
     const { origin, pathname } = new URL(request.url);
     if (pathname === "/favicon.ico") return Response.redirect(`${origin}/favicon.svg`, 302);
     if (Object.hasOwn(files, pathname)) return new Response(files[pathname][0], { headers: { "content-type": files[pathname][1] } });

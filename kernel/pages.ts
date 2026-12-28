@@ -361,8 +361,7 @@ ${section("gh-deploy-panel", "Deploy to your own Cloudflare via GitHub (3 quick 
 <form id="gh-watch-form"><p><strong>2. Connect your new GitHub repo in Cloudflare (no duplicate repo)</strong></p>
 <p>In Cloudflare, choose <strong>Import a repository</strong>, select the GitHub repo you just created, add <code>SETUP_CODE</code> under Variables and Secrets (Step 3 below), and click <strong>Deploy</strong>.</p>
 <p class="actions"><a id="gh-cf-deploy" class="button main" href="https://dash.cloudflare.com/?to=/:account/workers-and-pages/create" target="_blank" rel="noopener noreferrer" windowfeatures="split,splitposition=right,splitsize=55">Connect repo in Cloudflare</a></p>
-<label for="gh-repo">Optional: enter a public <code>owner/repo</code> to auto-open Cloudflare as soon as GitHub finishes importing</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
-<label class="check"><input type="checkbox" id="gh-auto" checked> Auto-open Cloudflare Import a repository when import completes</label>
+<label for="gh-repo">Optional: enter a public <code>owner/repo</code> to hear when GitHub finishes importing (this page can't see a private one)</label><input id="gh-repo" name="repo" placeholder="you/my-fabric-app" autocomplete="off" spellcheck="false" required>
 <p class="actions"><button type="submit" id="gh-watch" class="quiet">Watch public import</button></p></form>
 <p id="gh-status" role="status"></p>
 <div class="copy"><label for="gh-setup-code">3. One-time owner setup code (for Cloudflare's <code>SETUP_CODE</code> secret)</label><input id="gh-setup-code" readonly spellcheck="false"><button type="button" id="gh-setup-copy" class="main">Copy setup code</button></div>
