@@ -105,3 +105,5 @@ npx --yes github:PaulKinlan/fabric-starter-kit#7da700030801ed452397539c8ed49ead1
 These pinned commands run the commit above, not newer code from the default branch.
 
 `npm test` runs the whole site on an empty database, including validator tests.
+
+GitHub Actions runs `npm ci`, `npm run typecheck`, `npm run validate` and `npm test` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).
