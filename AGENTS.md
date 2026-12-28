@@ -167,7 +167,7 @@ Each of these comes from a mistake or an attack that was found on a real Fabric 
 14. **Don't turn on branch previews for the kernel.** They run a branch's code with the kernel's bindings.
 15. **Count bytes while you read and while you unpack,** and stop at the limit. A few KB of gzip can hold gigabytes.
 16. **A short code that a person reads out ends after a few wrong tries.** Otherwise a program can try them all.
-17. **An address that the owner gives for notices is a way out of the server.** Only `https`, never this site itself, no redirects followed, a time limit, and nothing of the answer shown but its number.
+17. **An address that the owner gives for notices is a way out of the server.** Only `https` (or `http` when both the address and this site are `localhost` or `127.0.0.1`), never this site itself, no redirects followed, a time limit, and nothing of the answer shown but its number.
 18. **A page that uses the microphone waits for a press.** Any site can open it in a window, and a browser that said yes once doesn't ask again.
 
 ## How this repository does it
