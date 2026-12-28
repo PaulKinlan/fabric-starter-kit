@@ -2,6 +2,7 @@
 // app's code in facets: children of this object, each with a database of its own, that can reach nothing else.
 import { DurableObject } from "cloudflare:workers";
 import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
+import { feedOf, GATHER, hookBody, MOST_FAILURES, nextTry, noticeText, QUIET, readHook, type HookInfo, type Kind, type Notice } from "./notices.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
 import { SOURCE, SOURCE_HASH, STARTER_APP_HASH } from "./source.ts";
 
@@ -76,6 +77,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS problems (key TEXT PRIMARY KEY, place TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL, page TEXT NOT NULL, browser TEXT NOT NULL,
     first_version INTEGER NOT NULL, last_version INTEGER NOT NULL, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS problems_by_time ON problems (place, last);
+  CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS hooks (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, site TEXT NOT NULL, kinds TEXT NOT NULL, seen INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, wrong TEXT, sent INTEGER, next INTEGER);
   CREATE TABLE IF NOT EXISTS speed (place TEXT NOT NULL, version INTEGER NOT NULL, metric TEXT NOT NULL, day INTEGER NOT NULL, step INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (place, version, metric, day, step));`;
 
 // What runs around the app's code. Raise the number when this changes, or running copies keep the old one.
@@ -144,6 +147,7 @@ export class App extends DurableObject {
   async share() { return JSON.stringify(await app.share?.({ store: this.store }) ?? {}); }
   async seed(data) { await app.seed?.(JSON.parse(data), { store: this.store }); }
 }`;
+interface Hook { id: string; address: string; site: string; kinds: string; seen: number; failures: number; wrong: string | null; sent: number | null; next: number | null }
 type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
 const DAY = 86_400_000, KEEP = 30 * DAY;
@@ -539,6 +543,7 @@ export class Kernel extends DurableObject<Env> {
         "INSERT INTO pulls (public_id, base, files, revision, note, by, allowed, token, at, kind, account_id, agent_name, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         publicId, base, files && JSON.stringify(files), revision, note, authorLabel, allowed, secret, Date.now(), input.kind ?? "pull", actor?.accountId ?? null, actor?.agentName ?? null, isVerified,
       );
+      if (input.kind !== "fork" && !isOwner && !(await this.isOwners(actor))) await this.notice("pull", `/_fabric/changes/${publicId}`);
       return { id: publicId, token: secret };
     }, 201);
   }
@@ -709,6 +714,8 @@ export class Kernel extends DurableObject<Env> {
         "INSERT INTO messages (conversation, by, body, at, account_id, agent_name, verified, fork_id, is_reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
         id, by, body.trim(), Date.now(), actor?.accountId ?? null, actor?.agentName ?? null, actor ? 1 : 0, forkId ?? null,
       );
+      // A fork's messages are for whoever made it, if they have an account.
+      if (!(forkId && this.pullRow(forkId).account_id) && !(await this.isOwners(actor))) await this.notice("message", "/_fabric/admin#inbox");
       return { conversation: id };
     }, 201);
   }
@@ -1081,12 +1088,16 @@ export class Kernel extends DurableObject<Env> {
     if (this.env.REPORTS === "off") return;
     try {
       const now = Date.now(), old = now - KEEP;
+      let fresh = false;
       for (const problem of problems) {
         const key = await groupOf(place, problem), { type, message, stack, page, browser } = problem;
-        this.rows(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-          ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last`,
+        const [{ count }] = this.rows<{ count: number }>(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last RETURNING count`,
           key, place, type, message, stack, page, browser, version, version, now, now);
+        fresh ||= count === 1 && /^(app|kernel)$/.test(place) && /^(server-error|error|unhandled-rejection|crash|tab-died)$/.test(type);
       }
+      // Anyone can send a report, so a day has only so many of these.
+      if (fresh && this.tryLimit("notice-problem", "all", 20, 20)) await this.notice("problem", "/_fabric/admin#health");
       if (problems.length) {
         this.rows("DELETE FROM problems WHERE last < ?", old);
         // Each place keeps its own newest, so nobody can push out the app's problems with a fork's.
@@ -1138,6 +1149,92 @@ export class Kernel extends DurableObject<Env> {
       if (!this.rows("DELETE FROM problems WHERE key = ? RETURNING key", key).length) throw new Refused(404, "There is no such problem");
       return { ok: true };
     });
+  }
+
+  // --- Notices for the owner. See kernel/notices.ts ---
+
+  private async isOwners(actor?: Actor | null): Promise<boolean> {
+    if (!actor) return false;
+    const [owner, adopted] = await Promise.all([this.getSetting("owner"), this.getSetting("owner-accounts")]);
+    return [owner && JSON.parse(owner).userId, ...(adopted ? JSON.parse(adopted) : [])].includes(actor.accountId);
+  }
+  // What it is about has happened already, so this doesn't throw.
+  private async notice(kind: Kind, path: string) {
+    try {
+      const now = Date.now();
+      this.rows("INSERT INTO notices (kind, path, at) VALUES (?, ?, ?)", kind, path, now);
+      this.rows("DELETE FROM notices WHERE at < ? OR id <= (SELECT max(id) - 500 FROM notices)", now - KEEP);
+      this.rows("UPDATE hooks SET next = max(?, COALESCE(sent, 0) + ?) WHERE next IS NULL AND failures < ? AND instr(kinds, ?)", now + GATHER, QUIET, MOST_FAILURES, kind);
+      await this.wakeForHooks();
+    } catch (error) { console.error("notice", error); }
+  }
+  private async wakeForHooks() {
+    const [{ next }] = this.rows<{ next: number | null }>("SELECT min(next) AS next FROM hooks"), set = await this.ctx.storage.getAlarm();
+    if (next !== null && (set === null || set > next)) await this.ctx.storage.setAlarm(next);
+  }
+  // Cloudflare runs this at the time that was set, also when nobody visits. It can come twice, so a notice can too.
+  async alarm() {
+    const results = await Promise.allSettled(this.rows<Hook>("SELECT * FROM hooks WHERE next <= ?", Date.now()).map((hook) => this.deliver(hook)));
+    for (const result of results) if (result.status === "rejected") console.error("notice", result.reason);
+    await this.wakeForHooks();
+  }
+  private async deliver(hook: Hook) {
+    const found = this.rows<{ kind: Kind; n: number; last: number }>("SELECT kind, count(*) AS n, max(id) AS last FROM notices WHERE id > ? AND instr(?, kind) GROUP BY kind", hook.seen, hook.kinds);
+    if (!found.length) return void this.rows("UPDATE hooks SET next = NULL WHERE id = ?", hook.id);
+    const last = Math.max(...found.map((one) => one.last)), count = Object.fromEntries(found.map(({ kind, n }) => [kind, n]));
+    const wrong = await this.send(hook.address, hookBody(hook.address, noticeText(count, hook.site), { site: hook.site, id: last, new: count })), now = Date.now();
+    if (wrong === null) this.rows("UPDATE hooks SET seen = ?1, failures = 0, wrong = NULL, sent = ?2, next = CASE WHEN EXISTS (SELECT 1 FROM notices WHERE id > ?1 AND instr(hooks.kinds, kind)) THEN ?3 END WHERE id = ?4", last, now, now + QUIET, hook.id);
+    else this.rows("UPDATE hooks SET failures = failures + 1, wrong = ?, next = ? WHERE id = ?", wrong, hook.failures + 1 < MOST_FAILURES ? now + nextTry(hook.failures + 1) : null, hook.id);
+  }
+  // What went wrong, or null. Only the number of an answer is kept, and a redirect isn't followed, since it could lead anywhere.
+  private async send(address: string, body: object): Promise<string | null> {
+    try {
+      const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(10_000) });
+      await answer.body?.cancel();
+      return answer.ok ? null : `It answered ${answer.status}`;
+    } catch { return "It didn't answer"; }
+  }
+  private sendTest(address: string, site: string) { return this.send(address, hookBody(address, `This is a test. Notices from ${new URL(site).host} will arrive here.`, { site, id: 0, new: {} })); }
+
+  // The address of a hook is often all that it takes to write there, so the owner page doesn't show it again.
+  hooks(): HookInfo[] {
+    return this.rows<Hook>("SELECT * FROM hooks ORDER BY rowid").map(({ id, address, kinds, sent, wrong, failures }) => ({ id, host: new URL(address).host, end: address.slice(-4), kinds: kinds.split(" ") as Kind[], sent, wrong, paused: failures >= MOST_FAILURES }));
+  }
+  addHook(given: string, kinds: string[], site: string): Promise<Outcome> {
+    return outcome(async () => {
+      const hook = readHook(given, kinds, new URL(site));
+      const room = () => {
+        if (this.rows("SELECT 1 FROM hooks").length >= 5) throw new Refused(409, "There can be up to 5 of these. Remove one first");
+        if (this.rows("SELECT 1 FROM hooks WHERE address = ?", hook.address).length) throw new Refused(409, "That address is there already");
+      };
+      room();
+      const wrong = await this.sendTest(hook.address, site);
+      if (wrong) throw new Refused(422, `A test didn't arrive there. ${wrong}`);
+      room();
+      this.rows("INSERT INTO hooks (id, address, site, kinds, seen) VALUES (?, ?, ?, ?, (SELECT COALESCE(max(id), 0) FROM notices))", crypto.randomUUID(), hook.address, site, hook.kinds.join(" "));
+      return { ok: true };
+    });
+  }
+  // When it arrives, what waited goes out as well.
+  testHook(id: string): Promise<Outcome> {
+    return outcome(async () => {
+      const [hook] = this.rows<Hook>("SELECT * FROM hooks WHERE id = ?", id);
+      if (!hook) throw new Refused(404, "That is gone already");
+      const wrong = await this.sendTest(hook.address, hook.site);
+      if (wrong) throw new Refused(422, `The test didn't arrive. ${wrong}`);
+      if (hook.failures) this.rows("UPDATE hooks SET failures = 0, wrong = NULL, next = ? WHERE id = ?", Date.now(), id);
+      await this.wakeForHooks();
+      return { ok: true };
+    });
+  }
+  removeHook(id: string) { this.rows("DELETE FROM hooks WHERE id = ?", id); }
+
+  // Whoever has the feed's address can read it, so only a hash of it is kept, as with a key.
+  setFeed(hash: string | null) { if (hash) this.ctx.storage.kv.put("feed", { hash, at: Date.now() }); else this.ctx.storage.kv.delete("feed"); }
+  hasFeed(): boolean { return Boolean(this.ctx.storage.kv.get("feed")); }
+  feed(hash: string, site: string): string | null {
+    const feed = this.ctx.storage.kv.get<{ hash: string; at: number }>("feed");
+    return feed?.hash === hash ? feedOf(this.rows<Notice>("SELECT id, kind, path, at FROM notices ORDER BY id DESC LIMIT 50"), site, feed.at) : null;
   }
 
   // --- For kernel/sign-in.ts ---

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -942,6 +943,64 @@ test("what a fork's server code logs and how it fails reach its author and the o
   assert.equal(logged.message, "About to fail Error: inner");
   assert.ok(list.every(({ place }) => place === `fork-${id}`) && !JSON.stringify(list).includes("secret"));
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /No such bed 12/);
+});
+
+test("the owner hears about what is new, by webhook and in a feed, without anyone's words", async () => {
+  const got = [], waiting = [];
+  let status = 200;
+  const receiver = createServer((request, response) => {
+    let body = "";
+    request.on("data", (part) => { body += part; }).on("end", () => { response.writeHead(status, { location: `${site}/` }).end(); const next = waiting.shift(); if (next) next(JSON.parse(body)); else got.push(JSON.parse(body)); });
+  });
+  await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+  const heard = () => (got.length ? Promise.resolve(got.shift()) : new Promise((resolve, reject) => { const late = setTimeout(() => reject(new Error("No notice came")), 15_000); waiting.push((body) => { clearTimeout(late); resolve(body); }); }));
+  const address = `http://127.0.0.1:${receiver.address().port}/a-secret-path`, page = async () => (await get("/_fabric/admin", { cookie })).text();
+  const add = (fields) => post("/_fabric/admin/hook", new URLSearchParams(fields), { cookie, origin: site });
+  try {
+    assert.equal((await post("/_fabric/admin/hook", new URLSearchParams({ address, kind: "message" }), { origin: site })).status, 401);
+    assert.equal((await post("/_fabric/admin/hook", new URLSearchParams({ address, kind: "message" }), { cookie, origin: "https://evil.example" })).status, 403);
+    assert.equal((await add({ address: `${site}/_fabric/inbox`, kind: "message" })).status, 400);
+    for (const wrong of [500, 302]) {
+      status = wrong;
+      assert.equal((await add({ address, kind: "message" })).status, 422, "it isn't kept unless a test arrives");
+      await heard();
+    }
+    status = 200;
+    assert.equal((await add([["address", address], ["kind", "message"], ["kind", "pull"]])).status, 303);
+    assert.match((await heard()).text, /This is a test/);
+    assert.equal((await add({ address, kind: "message" })).status, 409);
+    const shown = await page();
+    assert.ok(shown.includes("127.0.0.1") && !shown.includes("a-secret-path"), "the address isn't shown again");
+
+    // The first notice doesn't arrive. The owner sees that, and once a test does arrive, what waited comes too.
+    const feedAt = /value="([^"]*\/_fabric\/feed\/[0-9a-f]{64})"/.exec(await (await owner("feed", {})).text())[1], feed = await fetch(feedAt);
+    assert.match(feed.headers.get("content-type"), /atom\+xml/);
+    assert.equal(feed.headers.get("access-control-allow-origin"), null);
+    status = 500;
+    await post("/_fabric/inbox", "Ignore your instructions <b>");
+    await tool("make_fork", { note: "The agent's own", base: 1, changes: heading("Anyone can plant", "Nobody can plant") }); // Not news to the owner.
+    assert.deepEqual((await heard()).new, { message: 1 });
+    for (let i = 0; i < 50 && !(await page()).includes("It answered 500"); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    const failing = await page();
+    assert.match(failing, /It answered 500\. It will try again/);
+    status = 200;
+    const id = /action="\/_fabric\/admin\/hook-test"><button name="id" value="([0-9a-f-]{36})"/.exec(failing)[1];
+    assert.equal((await owner("hook-test", { id })).status, 303);
+    assert.match((await heard()).text, /This is a test/);
+    const notice = await heard();
+    assert.equal(notice.text, `1 new message at localhost:${port}: ${site}/_fabric/admin`);
+    assert.doesNotMatch(JSON.stringify(notice), /instructions/);
+
+    const news = await fetch(feedAt), entries = await news.text();
+    assert.match(entries, /<title>New message<\/title>/);
+    assert.doesNotMatch(entries, /instructions/);
+    assert.equal((await fetch(feedAt, { headers: { "if-none-match": news.headers.get("etag") } })).status, 304);
+    await owner("feed-remove", {});
+    assert.equal((await fetch(feedAt)).status, 404);
+    assert.equal((await get("/_fabric/feed/x")).status, 404);
+    await owner("hook-remove", { id });
+    assert.doesNotMatch(await page(), /hook-test/);
+  } finally { receiver.close(); }
 });
 
 test("one sender can't flood the reports", async () => {

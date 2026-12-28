@@ -3,7 +3,7 @@
 import { accountStep, cookieTicket, humanClaimCode, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
 import { decodePath, frameSideband, isUuid, parsePktLines, pktLine, readBody, readBytes, Refused, sameTag, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, versionPage, voicePage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, feedPage, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, versionPage, voicePage } from "./pages.ts";
 import { addAgent, adoptOwnerAccount, isOwnerAccount, listAgents, listOwnerAccountIds, listOwnerPasskeys, ownerPasskeyStep, removeAgent, removeOwnerAccount, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -325,6 +325,14 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     const agent = await resolveVisitorAgent(request, store);
     if (!agent) return Response.json({ error: "Provide Authorization: Bearer <fsk_agent_...> from /_fabric/agents/claim or /_fabric/agents/confirm" }, { status: 401, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
     return contributorMcp(request, agent, url, store, sender);
+  }
+
+  // The owner's feed reader can't sign in, so its address is the key.
+  if (area === "feed" && first && !rest && get) {
+    const feed = await store.feed(await sha256(first), url.origin);
+    if (feed === null) return missing();
+    const tag = `"${(await sha256(feed)).slice(0, 32)}"`, headers = { "content-type": "application/atom+xml; charset=utf-8", "cache-control": "private, no-cache", "x-content-type-options": "nosniff", etag: tag };
+    return sameTag(request, tag) ? new Response(null, { status: 304, headers }) : new Response(feed, { headers });
   }
 
   // Other sites may read all of this, and send to it. Nobody is signed in here.
@@ -741,7 +749,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
     const ownerPasskeys = access ? [] : await listOwnerPasskeys(store, who.userId);
     const ownerAccountIds = access ? [] : await listOwnerAccountIds(store);
     const legacyAccountCount = legacyRpID ? await store.legacyPasskeyAccountCount(url.hostname.toLowerCase()) : 0;
-    return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount() });
+    return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount(), hooks: await store.hooks(), hasFeed: await store.hasFeed() });
   }
   if (origin === null) return Response.json({ error: "That didn't come from this page" }, { status: 403 });
   if (action.startsWith("passkey/")) return ownerPasskeyStep(action.slice("passkey/".length), request, env, store, who);
@@ -761,6 +769,15 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
       const key = await addAgent(store, field("name"));
       return keyPage(field("name"), key, `${url.origin}/_fabric/admin/mcp`);
     }
+    case "hook": return after(await store.addHook(field("address"), form.getAll("kind"), url.origin), "A test went there. Notices follow");
+    case "hook-test": return after(await store.testHook(field("id")), "The test arrived");
+    case "hook-remove": await store.removeHook(field("id")); return back("Nothing goes there any more");
+    case "feed": {
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+      await store.setFeed(await sha256(token));
+      return feedPage(`${url.origin}/_fabric/feed/${token}`);
+    }
+    case "feed-remove": await store.setFeed(null); return back("The feed is off");
     case "problem-clear": return after(await store.clearProblem(field("key")), "Cleared. It comes back if it happens again");
     case "owner-add": return after(await adoptOwnerAccount(store, field("id")), "Adopted that account as an owner");
     case "owner-remove": return after(await removeOwnerAccount(store, field("id")), "Removed owner access from that account");
