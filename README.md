@@ -99,7 +99,7 @@ Validate your local `app/` folder and `wrangler.jsonc` before deploying, check t
 npm run validate                                        # local app/ + repo safety checks
 npm run typecheck                                       # the kernel's TypeScript, plus any JavaScript that opts in with // @ts-check
 npm run lint                                            # ESLint over the JavaScript: browser scripts, tooling, tests, and app
-npm run format:check                                    # Prettier over the code files; npm run format <files> writes them
+npm run format:check                                    # Prettier over the whole tree; npx prettier --write <files> formats single files
 npm run validate:app -- examples/garden                 # validate any app folder
 npm run check -- https://example.com/                   # live site protocol & security checks. Without an address, the same as validate
 npm run check -- https://example.com/ --all-files --json

@@ -11,6 +11,10 @@ export default [
   },
   js.configs.recommended,
   {
+    // The issue asked for accidental var to be caught, and the recommended preset doesn't: everything here is let and const.
+    rules: { "no-var": "error" },
+  },
+  {
     // The kernel's own pages (kernel/pages.ts loads these with a <script>).
     files: ["kernel/browser/**/*.js"],
     languageOptions: { globals: { ...globals.browser } },
