@@ -150,6 +150,8 @@ export class App extends DurableObject {
 interface Hook { id: string; address: string; site: string; kinds: string; seen: number; failures: number; wrong: string | null; sent: number | null; next: number | null }
 type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
+// How Chrome, Firefox and Safari say that a visitor lost the network. The owner can read it, but it isn't worth a notice.
+const OFFLINE = /Failed to fetch|NetworkError when attempting|^(TypeError: )?Load failed/;
 const DAY = 86_400_000, KEEP = 30 * DAY;
 const biggestFile = 500_000, MOST_OBJECTS = 20_000;
 const MOST_LISTENERS = 2000, LISTENERS_EACH = 100, TOPIC = /^[\w.:-]{1,64}$/;
@@ -1094,7 +1096,7 @@ export class Kernel extends DurableObject<Env> {
         const [{ count }] = this.rows<{ count: number }>(`INSERT INTO problems VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
           ON CONFLICT (key) DO UPDATE SET message = excluded.message, stack = excluded.stack, page = excluded.page, browser = excluded.browser, last_version = max(last_version, excluded.last_version), count = count + 1, last = excluded.last RETURNING count`,
           key, place, type, message, stack, page, browser, version, version, now, now);
-        fresh ||= count === 1 && /^(app|kernel)$/.test(place) && /^(server-error|error|unhandled-rejection|crash|tab-died)$/.test(type);
+        fresh ||= count === 1 && /^(app|kernel)$/.test(place) && /^(server-error|error|unhandled-rejection|crash|tab-died)$/.test(type) && !OFFLINE.test(message);
       }
       // Anyone can send a report, so a day has only so many of these.
       if (fresh && this.tryLimit("notice-problem", "all", 20, 20)) await this.notice("problem", "/_fabric/admin#health");

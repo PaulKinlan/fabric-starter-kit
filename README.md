@@ -71,6 +71,14 @@ npx wrangler deploy --name my-app
 npm run claim -- https://my-app.<your-subdomain>.workers.dev/
 ```
 
+## Live updates
+
+An app can show what others do as it happens. The server code says `tell("plants")`, and every open page that called `fabric.listen("plants", …)` hears it, on the live site and in forks. Try the garden in two windows. "Rules for `app/`" in AGENTS.md has the details.
+
+## Hear about what is new
+
+On the owner page, under Notices, give the address of a webhook in Slack, Discord, Google Chat or anywhere else, or make a private feed. You hear that there is a new message, pull request or problem, without the words of whoever sent it.
+
 ## When something breaks
 
 Every app has this from the start, and every fork that runs on the site. The owner page shows errors, crashes, blocked requests and speed, for each version. Agents read the same with the tool `read_health`, and whoever made a fork gets theirs at the fork's private address. No names or network addresses are kept, and `/_fabric/reports` tells visitors what is and lets them say no. `REPORTS` in `wrangler.jsonc` turns it off.

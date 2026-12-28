@@ -27,7 +27,8 @@
       const page = new DOMParser().parseFromString(await (await fetch("./")).text(), "text/html");
       document.querySelector("ul").replaceWith(page.querySelector("ul"));
     };
-    fabric.listen("plants", show, show);
+    const news = () => show().catch(() => {}); // Offline. The connection opens again later, and then it asks again.
+    fabric.listen("plants", news, news);
   </script>
 </body>
 </html>
