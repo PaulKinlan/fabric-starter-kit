@@ -2,24 +2,33 @@
 // It never runs the code itself: this page is on the site's own origin, where the owner may be signed in.
 import { LONGEST_LINK, pack, unpack, withBundle } from "./links.js";
 
-const form = document.querySelector("#edit"), frame = document.querySelector("#fork"), about = document.querySelector("#about");
+const form = document.querySelector("#edit"),
+  frame = document.querySelector("#fork"),
+  about = document.querySelector("#about");
 const { text, note } = form.elements;
-const fileList = document.querySelector("#file-list"), fileCount = document.querySelector("#file-count");
-const activeFileEl = document.querySelector("#active-file"), editorMeta = document.querySelector("#editor-meta");
-const reloadPreview = document.querySelector("#reload-preview"), bench = document.querySelector(".bench");
-const say = (words) => { document.querySelector("#say").textContent = words; };
+const fileList = document.querySelector("#file-list"),
+  fileCount = document.querySelector("#file-count");
+const activeFileEl = document.querySelector("#active-file"),
+  editorMeta = document.querySelector("#editor-meta");
+const reloadPreview = document.querySelector("#reload-preview"),
+  bench = document.querySelector(".bench");
+const say = (words) => {
+  document.querySelector("#say").textContent = words;
+};
 const json = async (response) => {
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   return answer;
 };
-const post = (address, body) => fetch(address, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) }).then(json);
+const post = (address, body) =>
+  fetch(address, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) }).then(json);
 
 // Someone who follows a link came for the app, so the code waits behind a button.
 const visiting = (name) => {
   document.title = document.querySelector("#name").textContent = name;
   about.textContent = "Someone sent you this. It runs inside your browser and can't reach this site or your data. What you put in is gone when you reload.";
-  const bar = document.querySelector("#visiting"), said = bar.querySelector("[role=status]");
+  const bar = document.querySelector("#visiting"),
+    said = bar.querySelector("[role=status]");
   bar.hidden = false;
   bench.classList.add("alone");
   const editBtn = document.querySelector("#edit-it");
@@ -28,11 +37,21 @@ const visiting = (name) => {
     editBtn.textContent = alone ? "Fork & edit code" : "Hide code";
     if (!alone) text.focus({ preventScroll: true });
   });
-  document.querySelector("#share-it").addEventListener("click", async () => { said.textContent = await navigator.clipboard.writeText(location.href).then(() => "Copied", () => "Copy it from the address bar"); });
+  document.querySelector("#share-it").addEventListener("click", async () => {
+    said.textContent = await navigator.clipboard.writeText(location.href).then(
+      () => "Copied",
+      () => "Copy it from the address bar",
+    );
+  });
 };
 
-const gitUrlInput = document.querySelector("#git-url"), gitLabel = document.querySelector("#git-label"), gitCopy = document.querySelector("#git-copy"), viewCode = document.querySelector("#view-code"), openFullscreen = document.querySelector("#open-fullscreen");
-const deployIt = document.querySelector("#deploy-it"), gitDeploy = document.querySelector("#git-deploy");
+const gitUrlInput = document.querySelector("#git-url"),
+  gitLabel = document.querySelector("#git-label"),
+  gitCopy = document.querySelector("#git-copy"),
+  viewCode = document.querySelector("#view-code"),
+  openFullscreen = document.querySelector("#open-fullscreen");
+const deployIt = document.querySelector("#deploy-it"),
+  gitDeploy = document.querySelector("#git-deploy");
 const setDeploy = (forkId) => {
   const href = forkId ? `/_fabric/fork?from=${encodeURIComponent(forkId)}` : "/_fabric/fork";
   if (gitDeploy) {
@@ -53,14 +72,25 @@ setDeploy("");
 gitCopy?.addEventListener("click", async () => {
   if (!gitUrlInput) return;
   gitUrlInput.select();
-  const ok = await navigator.clipboard.writeText(gitUrlInput.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  const ok = await navigator.clipboard
+    .writeText(gitUrlInput.value)
+    .then(
+      () => true,
+      () => document.execCommand("copy"),
+    )
+    .catch(() => false);
   gitCopy.textContent = ok ? "Copied" : "Select & copy";
-  setTimeout(() => { gitCopy.textContent = "Copy git clone"; }, 2000);
+  setTimeout(() => {
+    gitCopy.textContent = "Copy git clone";
+  }, 2000);
 });
 
-const importToggle = document.querySelector("#import-toggle"), importPanel = document.querySelector("#import-panel");
-const importJson = document.querySelector("#import-json"), importLoad = document.querySelector("#import-load");
-const importClose = document.querySelector("#import-close"), importStatus = document.querySelector("#import-status");
+const importToggle = document.querySelector("#import-toggle"),
+  importPanel = document.querySelector("#import-panel");
+const importJson = document.querySelector("#import-json"),
+  importLoad = document.querySelector("#import-load");
+const importClose = document.querySelector("#import-close"),
+  importStatus = document.querySelector("#import-status");
 const setImportOpen = (open) => {
   if (!importPanel || !importToggle) return;
   importPanel.hidden = !open;
@@ -81,7 +111,7 @@ const applyBundle = (raw) => {
   const editBtn = document.querySelector("#edit-it");
   if (editBtn) editBtn.textContent = "Hide code";
   renderFileList();
-  const pick = Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "";
+  const pick = Object.hasOwn(files, "app/index.js") ? "app/index.js" : (Object.keys(files).sort()[0] ?? "");
   if (pick) selectFile(pick);
   run();
   return applied;
@@ -102,7 +132,9 @@ importLoad?.addEventListener("click", () => {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const live = await fetch("/_fabric/try/start").then(json);
-let files = { ...live.files }, visited = "", visitedRevision = ""; // The published fork that runs here, as long as nobody edits it.
+let files = { ...live.files },
+  visited = "",
+  visitedRevision = ""; // The published fork that runs here, as long as nobody edits it.
 const hash = new URLSearchParams(location.hash.slice(1));
 try {
   if (hash.has("change")) {
@@ -136,7 +168,8 @@ try {
       viewCode.hidden = false;
     }
     visiting(`Version ${version.id}`);
-    about.textContent = "The app as it was then, inside your browser, with today's public data. What you put in is gone when you reload. To bring it back, open the code and send it as a pull request.";
+    about.textContent =
+      "The app as it was then, inside your browser, with today's public data. What you put in is gone when you reload. To bring it back, open the code and send it as a pull request.";
   } else if (hash.has("fork")) {
     ({ files } = withBundle(live.files, await unpack(hash.get("fork"))));
     setGit(location.origin, "Clone the base app with Git (save as a fork to get a fork Git URL)");
@@ -151,13 +184,18 @@ try {
   } else if (hash.has("import")) {
     setImportOpen(true);
   }
-} catch (error) { say(error.message); }
+} catch (error) {
+  say(error.message);
+}
 
-const changes = () => [...new Set([...Object.keys(live.files), ...Object.keys(files)])].filter((name) => files[name] !== live.files[name]).map((name) => ({ path: name, new: files[name] ?? null }));
+const changes = () =>
+  [...new Set([...Object.keys(live.files), ...Object.keys(files)])]
+    .filter((name) => files[name] !== live.files[name])
+    .map((name) => ({ path: name, new: files[name] ?? null }));
 const run = () => frame.contentWindow.postMessage({ files, data: live.data }, "*"); // It has no origin to name.
 
 const baseline = { ...files };
-let currentPath = Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "";
+let currentPath = Object.hasOwn(files, "app/index.js") ? "app/index.js" : (Object.keys(files).sort()[0] ?? "");
 
 const fileIcon = () => {
   const ns = "http://www.w3.org/2000/svg";
@@ -199,28 +237,30 @@ const selectFile = (name) => {
 const renderFileList = () => {
   const names = Object.keys(files).sort();
   if (fileCount) fileCount.textContent = `${names.length}`;
-  fileList.replaceChildren(...names.map((name) => {
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.setAttribute("aria-current", name === currentPath ? "true" : "false");
-    btn.dataset.path = name;
-    btn.title = name;
-    const label = document.createElement("span");
-    label.className = "file-name";
-    label.textContent = name.replace(/^app\//, "");
-    btn.append(fileIcon(), label);
-    if (files[name] !== baseline[name]) {
-      const dot = document.createElement("span");
-      dot.className = "file-dot";
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", "Modified");
-      btn.append(dot);
-    }
-    btn.addEventListener("click", () => selectFile(name));
-    li.append(btn);
-    return li;
-  }));
+  fileList.replaceChildren(
+    ...names.map((name) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("aria-current", name === currentPath ? "true" : "false");
+      btn.dataset.path = name;
+      btn.title = name;
+      const label = document.createElement("span");
+      label.className = "file-name";
+      label.textContent = name.replace(/^app\//, "");
+      btn.append(fileIcon(), label);
+      if (files[name] !== baseline[name]) {
+        const dot = document.createElement("span");
+        dot.className = "file-dot";
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", "Modified");
+        btn.append(dot);
+      }
+      btn.addEventListener("click", () => selectFile(name));
+      li.append(btn);
+      return li;
+    }),
+  );
 };
 
 fileList.addEventListener("keydown", (event) => {
@@ -284,49 +324,72 @@ form.addEventListener("submit", async (event) => {
       return say(`Copied. The link holds the whole fork, ${link.href.length} characters.`);
     }
     if (what === "fork") {
-      if (!note.value.trim()) return note.focus(), say("Give your fork a short name first.");
-      const response = await fetch("/_fabric/forks", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
+      if (!note.value.trim()) return (note.focus(), say("Give your fork a short name first."));
+      const response = await fetch("/_fabric/forks", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }),
+      });
       const body = await response.json();
       if (response.status === 401) {
-        return document.querySelector("#say").replaceChildren(
-          body.error + " ",
-          Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
-        );
+        return document
+          .querySelector("#say")
+          .replaceChildren(
+            body.error + " ",
+            Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
+          );
       }
       if (!response.ok) throw new Error(body.error);
       if (body.gitUrl) setGit(body.gitUrl, "Clone this fork with Git");
       if (body.id) setDeploy(body.id);
-      return document.querySelector("#say").replaceChildren(
-        "Published fork. ",
-        Object.assign(document.createElement("a"), { href: body.url, textContent: "Open fork" }),
-        " · ",
-        Object.assign(document.createElement("a"), { href: `/_fabric/fork?from=${encodeURIComponent(body.id)}`, textContent: "Deploy" }),
-        " · ",
-        Object.assign(document.createElement("a"), { href: body.page, textContent: "View code" }),
-        `. Keep this private statusUrl to update it: ${body.statusUrl}`,
-      );
+      return document
+        .querySelector("#say")
+        .replaceChildren(
+          "Published fork. ",
+          Object.assign(document.createElement("a"), { href: body.url, textContent: "Open fork" }),
+          " · ",
+          Object.assign(document.createElement("a"), { href: `/_fabric/fork?from=${encodeURIComponent(body.id)}`, textContent: "Deploy" }),
+          " · ",
+          Object.assign(document.createElement("a"), { href: body.page, textContent: "View code" }),
+          `. Keep this private statusUrl to update it: ${body.statusUrl}`,
+        );
     }
     if (what === "offer") {
-      if (!note.value.trim()) return note.focus(), say("Say what you changed first.");
-      const response = await fetch("/_fabric/pull-requests", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
+      if (!note.value.trim()) return (note.focus(), say("Say what you changed first."));
+      const response = await fetch("/_fabric/pull-requests", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }),
+      });
       const body = await response.json();
       if (response.status === 401) {
-        return document.querySelector("#say").replaceChildren(
-          body.error + " ",
-          Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
-        );
+        return document
+          .querySelector("#say")
+          .replaceChildren(
+            body.error + " ",
+            Object.assign(document.createElement("a"), { href: "/_fabric/account?back=/_fabric/try", textContent: "Sign in or create an account" }),
+          );
       }
       if (!response.ok) throw new Error(body.error);
       const { url, statusUrl } = body;
-      return document.querySelector("#say").replaceChildren("Sent. ", Object.assign(document.createElement("a"), { href: url, textContent: "See it" }), `. To change it later or follow it, keep this private address: ${statusUrl}`);
+      return document
+        .querySelector("#say")
+        .replaceChildren(
+          "Sent. ",
+          Object.assign(document.createElement("a"), { href: url, textContent: "See it" }),
+          `. To change it later or follow it, keep this private address: ${statusUrl}`,
+        );
     }
     const { version } = await post("/_fabric/admin/publish", { note: note.value, base: live.version, changes: changes() });
     location.assign(`/?version=${version}`);
-  } catch (error) { say(error.message); }
+  } catch (error) {
+    say(error.message);
+  }
 });
 
 // What people type into a fork stays in this tab, and a fork could hide it in an error. So a person reads the words first, and sends them or not.
-const tell = document.querySelector("#tell"), told = tell.querySelector("[role=status]");
+const tell = document.querySelector("#tell"),
+  told = tell.querySelector("[role=status]");
 let words = "";
 const stopped = (problem) => {
   words = problem.slice(0, 500);
@@ -338,7 +401,11 @@ const stopped = (problem) => {
 };
 tell.querySelector("button").addEventListener("click", async ({ target }) => {
   target.disabled = true;
-  const { ok, status } = await fetch(`/_fabric/reports/fork-${visited}/0`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ type: "told", body: { message: words } }) }).catch(() => ({}));
+  const { ok, status } = await fetch(`/_fabric/reports/fork-${visited}/0`, {
+    method: "POST",
+    headers: { "content-type": "text/plain" },
+    body: JSON.stringify({ type: "told", body: { message: words } }),
+  }).catch(() => ({}));
   told.textContent = ok ? "Sent. Thank you." : status === 429 ? "That's enough for now." : "That didn't arrive.";
 });
 
@@ -364,13 +431,22 @@ const pollVisitedFork = async () => {
       const nextTitle = updated.note?.trim().split("\n")[0].slice(0, 120);
       if (nextTitle) document.title = document.querySelector("#name").textContent = nextTitle;
       renderFileList();
-      const targetPath = Object.hasOwn(files, currentPath) ? currentPath : (Object.hasOwn(files, "app/index.js") ? "app/index.js" : Object.keys(files).sort()[0] ?? "");
+      const targetPath = Object.hasOwn(files, currentPath)
+        ? currentPath
+        : Object.hasOwn(files, "app/index.js")
+          ? "app/index.js"
+          : (Object.keys(files).sort()[0] ?? "");
       if (targetPath) selectFile(targetPath);
       run();
       say("Updated by agent — preview refreshed.");
     }
-  } catch { /* the fetch can fail; the next poll tries again */ }
-  finally { forkPollBusy = false; }
+  } catch {
+    /* the fetch can fail; the next poll tries again */
+  } finally {
+    forkPollBusy = false;
+  }
 };
 setInterval(pollVisitedFork, 4000);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollVisitedFork(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") pollVisitedFork();
+});

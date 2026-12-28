@@ -11,14 +11,15 @@ const DB_NAME = "fabric-fork-drafts";
 const STORE_NAME = "drafts";
 const MAX_DRAFT_BYTES = 2_000_000;
 
-const openDb = () => new Promise((resolve, reject) => {
-  const req = indexedDB.open(DB_NAME, 1);
-  req.onupgradeneeded = () => {
-    if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
-  };
-  req.onsuccess = () => resolve(req.result);
-  req.onerror = () => reject(req.error);
-});
+const openDb = () =>
+  new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 
 const readDraft = async () => {
   try {
@@ -29,7 +30,9 @@ const readDraft = async () => {
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => resolve(null);
     });
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 };
 
 const writeDraft = async (draft) => {
@@ -47,7 +50,9 @@ const writeDraft = async (draft) => {
       tx.onerror = () => reject(tx.error);
     });
     if (savedEl) savedEl.textContent = "Saved locally";
-  } catch { /* no IndexedDB, or the write failed; the draft just stays unsaved */ }
+  } catch {
+    /* no IndexedDB, or the write failed; the draft just stays unsaved */
+  }
 };
 
 const deleteDraft = async () => {
@@ -60,7 +65,9 @@ const deleteDraft = async () => {
       tx.onerror = () => resolve();
     });
     if (savedEl) savedEl.textContent = "Draft cleared";
-  } catch { /* nothing to clear if this fails */ }
+  } catch {
+    /* nothing to clear if this fails */
+  }
 };
 
 const fetchJson = async (path) => {
@@ -103,10 +110,7 @@ addEventListener("message", ({ source, data }) => {
   }
 });
 
-const [live, change] = await Promise.all([
-  fetchJson("/_fabric/try/start"),
-  fetchJson(`/_fabric/pull-requests/${encodeURIComponent(forkId)}`),
-]);
+const [live, change] = await Promise.all([fetchJson("/_fabric/try/start"), fetchJson(`/_fabric/pull-requests/${encodeURIComponent(forkId)}`)]);
 seedData = live.data;
 currentFiles = change.app;
 currentRevision = change.revision ?? "";
@@ -127,8 +131,13 @@ const checkUpdate = async () => {
       if (savedEl) savedEl.textContent = "Updated by agent";
       await bootFrame();
     }
-  } catch { /* the fetch can fail; the next check in five seconds tries again */ }
-  finally { busy = false; }
+  } catch {
+    /* the fetch can fail; the next check in five seconds tries again */
+  } finally {
+    busy = false;
+  }
 };
 setInterval(checkUpdate, 5000);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkUpdate(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkUpdate();
+});

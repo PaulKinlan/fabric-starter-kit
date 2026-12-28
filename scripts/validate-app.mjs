@@ -12,9 +12,7 @@ import { isMain, SECRET_PATH_RE } from "./shared.mjs";
 const BIGGEST_FILE = 500_000;
 const UNCOMPILED_RE = /\.(ts|tsx|jsx|mjs|cjs)$/i;
 
-const stripComments = (src) => src
-  .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-  .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 
 const listFiles = (root) => {
   const out = [];
@@ -52,11 +50,13 @@ const createMemoryStore = () => {
   const map = new Map();
   return {
     get: async (key) => map.get(String(key)),
-    put: async (key, value) => { map.set(String(key), value); },
-    delete: async (key) => { map.delete(String(key)); },
-    list: async (prefix = "") => [...map.entries()]
-      .filter(([k]) => k.startsWith(String(prefix)))
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
+    put: async (key, value) => {
+      map.set(String(key), value);
+    },
+    delete: async (key) => {
+      map.delete(String(key));
+    },
+    list: async (prefix = "") => [...map.entries()].filter(([k]) => k.startsWith(String(prefix))).sort(([a], [b]) => (a < b ? -1 : 1)),
     _raw: map,
   };
 };
@@ -66,8 +66,14 @@ export async function validateApp(options = {}) {
   const strict = Boolean(options.strict);
   const checks = [];
   const record = (level, message, detail = "") => checks.push({ level, message, detail });
-  const must = (ok, message, detail = "") => { record(ok ? "PASS" : "FAIL", message, ok ? "" : detail); return ok; };
-  const should = (ok, message, detail = "") => { record(ok ? "PASS" : "WARN", message, ok ? "" : detail); return ok; };
+  const must = (ok, message, detail = "") => {
+    record(ok ? "PASS" : "FAIL", message, ok ? "" : detail);
+    return ok;
+  };
+  const should = (ok, message, detail = "") => {
+    record(ok ? "PASS" : "WARN", message, ok ? "" : detail);
+    return ok;
+  };
 
   if (!must(existsSync(appDir), `App directory exists (${appDir})`, "directory not found")) {
     return summarize(appDir, checks, strict);
@@ -79,15 +85,29 @@ export async function validateApp(options = {}) {
 
   // 1. File packaging, encoding, size, secret & extension checks
   const fileTexts = new Map();
-  let allText = true, allSized = true, noSecrets = true, noUncompiled = true;
+  let allText = true,
+    allSized = true,
+    noSecrets = true,
+    noUncompiled = true;
   for (const rel of files) {
-    if (SECRET_PATH_RE.test(rel)) { noSecrets = false; record("FAIL", `No secret-looking file: ${rel}`, "remove secrets from app/"); }
-    if (UNCOMPILED_RE.test(rel)) { noUncompiled = false; record("FAIL", `Plain .js module only: ${rel}`, "app/ runs uncompiled in workers and browsers"); }
+    if (SECRET_PATH_RE.test(rel)) {
+      noSecrets = false;
+      record("FAIL", `No secret-looking file: ${rel}`, "remove secrets from app/");
+    }
+    if (UNCOMPILED_RE.test(rel)) {
+      noUncompiled = false;
+      record("FAIL", `Plain .js module only: ${rel}`, "app/ runs uncompiled in workers and browsers");
+    }
     const bytes = readFileSync(join(appDir, rel));
-    if (bytes.length > BIGGEST_FILE) { allSized = false; record("FAIL", `File within 500 KB limit: ${rel}`, `${bytes.length} bytes`); }
+    if (bytes.length > BIGGEST_FILE) {
+      allSized = false;
+      record("FAIL", `File within 500 KB limit: ${rel}`, `${bytes.length} bytes`);
+    }
     const text = bytes.toString("utf8");
-    if (!Buffer.from(text).equals(bytes)) { allText = false; record("FAIL", `UTF-8 text file: ${rel}`, "binary files are not supported by the starter"); }
-    else fileTexts.set(rel, text);
+    if (!Buffer.from(text).equals(bytes)) {
+      allText = false;
+      record("FAIL", `UTF-8 text file: ${rel}`, "binary files are not supported by the starter");
+    } else fileTexts.set(rel, text);
   }
   if (noSecrets) record("PASS", "No secret-looking filenames in app/");
   if (noUncompiled) record("PASS", "No uncompiled .ts/.tsx/.jsx/.mjs/.cjs files in app/");
@@ -102,8 +122,16 @@ export async function validateApp(options = {}) {
     const deps = [];
     for (const spec of extractSpecifiers(text)) {
       const resolved = resolveRelative(appDir, rel, spec);
-      if (resolved.error) { importsOk = false; record("FAIL", `Valid import in ${rel}`, resolved.error); continue; }
-      if (!fileTexts.has(resolved.rel)) { importsOk = false; record("FAIL", `Import target exists in ${rel}`, `"${spec}" -> missing ${resolved.rel}`); continue; }
+      if (resolved.error) {
+        importsOk = false;
+        record("FAIL", `Valid import in ${rel}`, resolved.error);
+        continue;
+      }
+      if (!fileTexts.has(resolved.rel)) {
+        importsOk = false;
+        record("FAIL", `Import target exists in ${rel}`, `"${spec}" -> missing ${resolved.rel}`);
+        continue;
+      }
       if (extname(resolved.rel) === ".js") deps.push(resolved.rel);
     }
     graph.set(rel, deps);
@@ -111,7 +139,9 @@ export async function validateApp(options = {}) {
   if (importsOk) record("PASS", "All ES module imports use explicit relative paths inside app/");
 
   let cycle = null;
-  const visiting = new Set(), visited = new Set(), stack = [];
+  const visiting = new Set(),
+    visited = new Set(),
+    stack = [];
   const dfs = (node) => {
     visiting.add(node);
     stack.push(node);
@@ -129,7 +159,10 @@ export async function validateApp(options = {}) {
     visiting.delete(node);
     visited.add(node);
   };
-  for (const node of graph.keys()) { if (!visited.has(node)) dfs(node); if (cycle) break; }
+  for (const node of graph.keys()) {
+    if (!visited.has(node)) dfs(node);
+    if (cycle) break;
+  }
   must(!cycle, "No circular .js imports (required for browser forks)", cycle ?? "");
 
   // 3. Sandbox, storage & HTML rules
@@ -139,7 +172,9 @@ export async function validateApp(options = {}) {
     { re: /\bsessionStorage\b/, label: "sessionStorage" },
     { re: /\bnavigator\.serviceWorker\b/, label: "navigator.serviceWorker" },
   ];
-  let sandboxOk = true, peopleOk = true, externalFetchOk = true;
+  let sandboxOk = true,
+    peopleOk = true,
+    externalFetchOk = true;
   for (const [rel, text] of fileTexts) {
     if (!/\.(js|txt|html)$/i.test(rel)) continue;
     const clean = extname(rel) === ".html" ? text : stripComments(text);
@@ -164,12 +199,13 @@ export async function validateApp(options = {}) {
   if (peopleOk) record("PASS", "No reserved ~people/ access on shared store");
   if (externalFetchOk) record("PASS", "No hardcoded outbound HTTP fetch() in server modules");
 
-  let htmlHeadOk = true, relativeUrlsOk = true;
+  let htmlHeadOk = true,
+    relativeUrlsOk = true;
   for (const [rel, text] of fileTexts) {
     if (extname(rel) !== ".html") continue;
     if (!/<head[\s>]/i.test(text)) {
       htmlHeadOk = false;
-      record("FAIL", `${rel} has a <head> element`, "the kernel injects <base> and <link rel=\"fabric\"> into <head>");
+      record("FAIL", `${rel} has a <head> element`, 'the kernel injects <base> and <link rel="fabric"> into <head>');
     }
     const rootRel = /(?:href|src|action)\s*=\s*["']\/(?!\/|_fabric\b)([^"']*)/gi;
     const bad = [];
@@ -195,15 +231,12 @@ export async function validateApp(options = {}) {
         const dest = join(tempDir, rel);
         mkdirSync(dirname(dest), { recursive: true });
         if (extname(rel) === ".js") {
-          const rewritten = text.replace(
-            /((?:import|export)\s+(?:[^"'`;]*?\s+from\s+)?)(["'])([^"']+)\2/g,
-            (full, prefix, quote, spec) => {
-              if (!spec.startsWith("./") && !spec.startsWith("../")) return full;
-              const resolved = resolveRelative(appDir, rel, spec);
-              if (resolved.error || extname(resolved.rel) === ".js") return full;
-              return `${prefix}${quote}${spec}.__fabric_text.mjs${quote}`;
-            },
-          );
+          const rewritten = text.replace(/((?:import|export)\s+(?:[^"'`;]*?\s+from\s+)?)(["'])([^"']+)\2/g, (full, prefix, quote, spec) => {
+            if (!spec.startsWith("./") && !spec.startsWith("../")) return full;
+            const resolved = resolveRelative(appDir, rel, spec);
+            if (resolved.error || extname(resolved.rel) === ".js") return full;
+            return `${prefix}${quote}${spec}.__fabric_text.mjs${quote}`;
+          });
           writeFileSync(dest, rewritten);
         } else {
           writeFileSync(dest, text);
@@ -281,8 +314,8 @@ export async function validateApp(options = {}) {
   if (repoRoot) {
     try {
       const cfg = JSON.parse(stripJsonc(readFileSync(join(repoRoot, "wrangler.jsonc"), "utf8")));
-      must(cfg.preview_urls === false, "wrangler.jsonc disables preview_urls", "set \"preview_urls\": false to prevent branch preview leaks");
-      should(cfg.vars?.APP_SANDBOX !== "off", "wrangler.jsonc keeps APP_SANDBOX enabled", "APP_SANDBOX=\"off\" lets merged app code act as the owner");
+      must(cfg.preview_urls === false, "wrangler.jsonc disables preview_urls", 'set "preview_urls": false to prevent branch preview leaks');
+      should(cfg.vars?.APP_SANDBOX !== "off", "wrangler.jsonc keeps APP_SANDBOX enabled", 'APP_SANDBOX="off" lets merged app code act as the owner');
       const hasKernel = Array.isArray(cfg.durable_objects?.bindings) && cfg.durable_objects.bindings.some((b) => b.name === "KERNEL");
       const hasLoader = Array.isArray(cfg.worker_loaders) && cfg.worker_loaders.some((b) => b.binding === "LOADER");
       must(hasKernel, "wrangler.jsonc declares KERNEL Durable Object binding", "missing durable_objects.bindings entry KERNEL");
@@ -306,9 +339,12 @@ const summarize = (target, checks, strict) => {
 
 export const formatReport = (report) => {
   const lines = report.checks.map((c) => `${c.level} ${c.message}${c.detail ? `: ${c.detail}` : ""}`);
-  lines.push("", report.ok
-    ? `OK (${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed).`
-    : `FAILED (${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed).`);
+  lines.push(
+    "",
+    report.ok
+      ? `OK (${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed).`
+      : `FAILED (${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed).`,
+  );
   return lines.join("\n");
 };
 

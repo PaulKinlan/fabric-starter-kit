@@ -36,7 +36,11 @@ importOpenBtn?.addEventListener("click", () => {
     repoInput?.focus({ preventScroll: true });
   };
   if (syncCopied) finish(true);
-  else navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false));
+  else
+    navigator.clipboard.writeText(url).then(
+      () => finish(true),
+      () => finish(false),
+    );
 });
 
 let pollTimer = 0;
@@ -44,7 +48,10 @@ let watchingKey = "";
 let checking = false;
 
 const stopWatch = () => {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = 0; }
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = 0;
+  }
   watchingKey = "";
 };
 
@@ -53,14 +60,17 @@ const checkRepo = async ({ owner, repo }) => {
   if (checking || watchingKey !== key) return;
   checking = true;
   try {
-    const repoRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers: { accept: "application/vnd.github+json" } });
+    const repoRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+      headers: { accept: "application/vnd.github+json" },
+    });
     if (repoRes.status === 403 || repoRes.status === 429) {
       stopWatch();
       if (statusEl) statusEl.textContent = "GitHub API rate limit reached. Click Connect repo in Cloudflare once the import completes.";
       return;
     }
     if (repoRes.status === 404) {
-      if (statusEl) statusEl.textContent = `Waiting for GitHub to create/import ${owner}/${repo}… A private repo never shows up here: click Connect repo in Cloudflare once GitHub says it is ready.`;
+      if (statusEl)
+        statusEl.textContent = `Waiting for GitHub to create/import ${owner}/${repo}… A private repo never shows up here: click Connect repo in Cloudflare once GitHub says it is ready.`;
       return;
     }
     if (!repoRes.ok) {
@@ -68,8 +78,12 @@ const checkRepo = async ({ owner, repo }) => {
       return;
     }
     const [wranglerRes, appRes] = await Promise.all([
-      fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/wrangler.jsonc`, { headers: { accept: "application/vnd.github+json" } }),
-      fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/app/index.js`, { headers: { accept: "application/vnd.github+json" } }),
+      fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/wrangler.jsonc`, {
+        headers: { accept: "application/vnd.github+json" },
+      }),
+      fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/app/index.js`, {
+        headers: { accept: "application/vnd.github+json" },
+      }),
     ]);
     if (wranglerRes.ok && appRes.ok) {
       stopWatch();

@@ -13,7 +13,8 @@ const made = ["kernel/source.ts"]; // Made by scripts. Never in a checkout.
 const notInACheckout = /^(?:\.git|\.wrangler|node_modules|fleet-reports)(?:\/|$)|^\.dev\.vars$/;
 
 const copy = () => {
-  const root = process.cwd(), dir = mkdtempSync(join(tmpdir(), "fabric-watch-dir-"));
+  const root = process.cwd(),
+    dir = mkdtempSync(join(tmpdir(), "fabric-watch-dir-"));
   cpSync(root, dir, { recursive: true, filter: (path) => !notInACheckout.test(relative(root, path)) && !made.includes(relative(root, path)) });
   return dir;
 };
@@ -32,10 +33,10 @@ const covered = (path, watched) => watched.some((entry) => path === entry || pat
 test("every published path is watched, so editing it rebuilds npm run dev", () => {
   const dir = copy();
   try {
-    const watched = watchDir(dir), published = bundle(dir);
+    const watched = watchDir(dir),
+      published = bundle(dir);
     assert.ok(published.length > 10, `the bundler published only ${published.length} files`);
-    for (const path of published)
-      assert.ok(covered(path, watched), `${path} is published but not watched: editing it doesn't rebuild \`npm run dev\``);
+    for (const path of published) assert.ok(covered(path, watched), `${path} is published but not watched: editing it doesn't rebuild \`npm run dev\``);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -59,10 +60,13 @@ test("what watch_dir gains, the bundler publishes", () => {
 test("every watched entry publishes something", () => {
   const dir = copy();
   try {
-    const watched = watchDir(dir), published = bundle(dir);
+    const watched = watchDir(dir),
+      published = bundle(dir);
     for (const entry of watched)
-      assert.ok(published.some((path) => path === entry || path.startsWith(`${entry}/`)),
-        `watch_dir lists ${entry}, but nothing published comes from it`);
+      assert.ok(
+        published.some((path) => path === entry || path.startsWith(`${entry}/`)),
+        `watch_dir lists ${entry}, but nothing published comes from it`,
+      );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

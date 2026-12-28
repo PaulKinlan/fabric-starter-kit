@@ -27,12 +27,14 @@ export default [
     files: ["app/**/*.js", "examples/**/*.js"],
     languageOptions: { globals: { ...globals.browser } },
     rules: {
-      "no-restricted-globals": ["error",
+      "no-restricted-globals": [
+        "error",
         { name: "localStorage", message: "App pages are sandboxed: there is no localStorage. Keep state in store." },
         { name: "sessionStorage", message: "App pages are sandboxed: there is no sessionStorage. Keep state in store." },
         { name: "indexedDB", message: "App pages are sandboxed: there is no indexedDB. Keep state in store." },
       ],
-      "no-restricted-properties": ["error",
+      "no-restricted-properties": [
+        "error",
         { object: "document", property: "cookie", message: "App pages are sandboxed: there are no cookies. Keep state in store." },
         { object: "navigator", property: "serviceWorker", message: "App pages are sandboxed: there are no service workers." },
       ],

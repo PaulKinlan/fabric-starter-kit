@@ -1,0 +1,20 @@
+// The second compiler pass of `npm run typecheck`: the JavaScript that kernel/*.ts never imports, held to strict where a file
+// asks for it. A file opts in with // @ts-check among its first lines, so a hand-edited or stranger-written app is checked only
+// when its author says so. tsconfig.json stays as it is: kernel/*.ts is checked by the first pass, with the Worker's own types.
+// app-env.d.ts declares what the kernel hands the app: imports as text, and the store, user and tell of fetch().
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["app-env.d.ts", "app/**/*.js", "examples/**/*.js", "scripts/*.mjs"]
+}
