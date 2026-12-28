@@ -187,7 +187,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     const [, forkId, sub = ""] = forkFabric;
     if (sub === "/listen") return listen(request, url, store, `fork-${forkId}`, sender);
     const pull = await store.pull(forkId);
-    if (!pull || !pull.app) return missing();
+    if (!pull?.app) return missing();
     if (sub === "/inbox" || sub.startsWith("/inbox/")) {
       if (method === "OPTIONS") {
         return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type, authorization", "access-control-max-age": "600" } });
@@ -316,7 +316,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   if (area === "run" && first && get) {
     if (!isUuid(first)) return missing();
     const pull = await store.pull(first);
-    if (!pull || !pull.app) return page("Fork not found", `<h1>Fork not found</h1><p>This fork has no runnable app code.</p><p><a href="/_fabric/forks">Browse forks</a></p>`, { status: 404 });
+    if (!pull?.app) return page("Fork not found", `<h1>Fork not found</h1><p>This fork has no runnable app code.</p><p><a href="/_fabric/forks">Browse forks</a></p>`, { status: 404 });
     return runPage(pull, url.origin);
   }
   if (area === "admin") return admin(request, env, url, store, more.length ? `${first}/${rest}` : (first ?? ""));
@@ -374,7 +374,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
   if (area === "fork" && get) {
     const fromId = url.searchParams.get("from");
     const fromFork = fromId && isUuid(fromId) ? await store.pull(fromId) : null;
-    return forkPage(url.origin, fromFork && fromFork.app ? fromFork : null);
+    return forkPage(url.origin, fromFork?.app ? fromFork : null);
   }
 
   if (area === "git" && (get || method === "POST")) return git(request, path.slice("/git".length), url, store);

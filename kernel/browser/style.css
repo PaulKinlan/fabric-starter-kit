@@ -12,6 +12,7 @@ header { background: var(--panel); border-bottom: 1px solid var(--line); }
 header::before { content: ""; display: block; height: 12px; background: repeating-linear-gradient(90deg, #0000 0 3px, light-dark(#fff9, #0006) 3px 6px) 0 0 / 100% 3px repeat-x, repeating-linear-gradient(90deg, light-dark(#fff9, #0006) 0 3px, #0000 3px 6px) 0 3px / 100% 3px repeat-x, repeating-linear-gradient(90deg, #0000 0 3px, light-dark(#fff9, #0006) 3px 6px) 0 6px / 100% 3px repeat-x, repeating-linear-gradient(90deg, light-dark(#fff9, #0006) 0 3px, #0000 3px 6px) 0 9px / 100% 3px repeat-x, linear-gradient(#2f3f9e 0 6px, #e9b93a 6px 9px, #a8263a 9px); }
 header nav { display: flex; gap: 4px 22px; max-width: 920px; margin: 0 auto; padding: 0 20px; overflow-x: auto; scrollbar-width: none; }
 header a { flex: none; padding: 13px 0 10px; color: var(--faint); text-decoration: none; border-bottom: 3px solid #0000; }
+/* biome-ignore lint/correctness/noUnknownProperty: new in Chrome, and others pass over it. */
 header a[aria-current] { scroll-initial-target: nearest; } header a:hover { color: var(--ink); } header a[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--indigo); }
 main { max-width: 920px; margin: 0 auto; padding: 28px 20px 80px; }
 main > p, main > ul, main > .words { max-width: 68ch; }

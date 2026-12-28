@@ -105,6 +105,6 @@ npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5e
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://example.com/
 ```
 
-These pinned commands run the commit above, not newer code from the default branch.
+These pinned commands run the commit above, not newer code from the default branch. npm 12 refuses packages from Git unless you allow them, so there it is `npx --yes --allow-git=all github:…`.
 
-`npm run test:fast` checks the types and all that needs no server, in a few seconds. `npm test` also runs the whole site on an empty database.
+`npm run test:fast` checks the types and all that needs no server, in a few seconds, and looks for mistakes with [Biome](https://biomejs.dev) (`npm run lint`). `npm test` runs the whole site on an empty database. `npm run test:browser` opens its pages in Chromium, which `npx playwright install chromium` gets once.

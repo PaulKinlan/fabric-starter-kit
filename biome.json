@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["**", "!kernel/source.ts", "!worker-configuration.d.ts", "!package-lock.json", "!.wrangler"] },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 160 },
+  "linter": {
+    "rules": {
+      "suspicious": { "noExplicitAny": "off", "noAssignInExpressions": "off", "noControlCharactersInRegex": "off", "noShadowRestrictedNames": "off" },
+      "style": { "noNonNullAssertion": "off", "noDescendingSpecificity": "off", "useTemplate": "off" },
+      "a11y": { "noSvgWithoutTitle": "off" },
+      "complexity": { "noImportantStyles": "off" }
+    }
+  }
+}

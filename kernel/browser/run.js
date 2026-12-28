@@ -111,6 +111,7 @@ seedData = live.data;
 currentFiles = change.app;
 currentRevision = change.revision ?? "";
 if (change.note) document.title = change.note.trim().split("\n")[0].slice(0, 120);
+// biome-ignore lint/correctness/noSelfAssign: this loads the frame again.
 frame.src = frame.src;
 if (frameReady) bootFrame();
 

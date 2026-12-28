@@ -59,7 +59,7 @@ const pathOf = (address: unknown) => { try { return scrub(new URL(String(address
 
 // "Chrome 159 on Android" is enough to look for a problem, and the whole header can tell people apart.
 export function browserOf(agent: string | null): string {
-  const text = agent ?? "", [, name, version] = /\b(Edg|OPR|SamsungBrowser|Firefox|FxiOS|CriOS|(?:Headless)?Chrome)\/(\d+)/.exec(text.replace(/Chrome(?=.*\b(?:Edg|OPR|SamsungBrowser)\/)/, "")) ?? [, /Safari\//.test(text) ? "Safari" : "", /Version\/(\d+)/.exec(text)?.[1] ?? ""];
+  const text = agent ?? "", [, name, version] = /\b(Edg|OPR|SamsungBrowser|Firefox|FxiOS|CriOS|(?:Headless)?Chrome)\/(\d+)/.exec(text.replace(/Chrome(?=.*\b(?:Edg|OPR|SamsungBrowser)\/)/, "")) ?? ["", /Safari\//.test(text) ? "Safari" : "", /Version\/(\d+)/.exec(text)?.[1] ?? ""];
   const names: Record<string, string> = { Edg: "Edge", OPR: "Opera", SamsungBrowser: "Samsung Internet", FxiOS: "Firefox", CriOS: "Chrome" };
   if (!name) return "";
   const system = /Android/.test(text) ? "Android" : /iPhone|iPad/.test(text) ? "iOS" : /Windows/.test(text) ? "Windows" : /Mac OS/.test(text) ? "macOS" : /CrOS/.test(text) ? "ChromeOS" : /Linux/.test(text) ? "Linux" : "";

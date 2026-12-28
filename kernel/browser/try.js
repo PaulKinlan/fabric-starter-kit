@@ -284,7 +284,7 @@ form.addEventListener("submit", async (event) => {
       return say(`Copied. The link holds the whole fork, ${link.href.length} characters.`);
     }
     if (what === "fork") {
-      if (!note.value.trim()) return note.focus(), say("Give your fork a short name first.");
+      if (!note.value.trim()) { note.focus(); return say("Give your fork a short name first."); }
       const response = await fetch("/_fabric/forks", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
       const body = await response.json();
       if (response.status === 401) {
@@ -307,7 +307,7 @@ form.addEventListener("submit", async (event) => {
       );
     }
     if (what === "offer") {
-      if (!note.value.trim()) return note.focus(), say("Say what you changed first.");
+      if (!note.value.trim()) { note.focus(); return say("Say what you changed first."); }
       const response = await fetch("/_fabric/pull-requests", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ note: note.value, base: live.version, changes: changes() }) });
       const body = await response.json();
       if (response.status === 401) {
@@ -347,6 +347,7 @@ addEventListener("message", ({ source, data }) => {
   if (data === "ready") run();
   else if (typeof data?.problem === "string") stopped(data.problem);
 });
+// biome-ignore lint/correctness/noSelfAssign: this loads the frame again.
 frame.src = frame.src; // It may have loaded before this script listened.
 
 // Auto-refresh preview when the agent updates the currently viewed fork (stops once the user edits code locally).

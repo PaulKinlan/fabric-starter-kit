@@ -21,7 +21,7 @@ const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
 // A copy of what the bundler reads, so that a test can put something wrong into it.
 const copy = (t) => {
   const at = folder(t);
-  for (const name of ["app", "examples", "kernel", "scripts", "skills", "tests", ".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"]) cpSync(name, join(at, name), { recursive: true });
+  for (const name of ["app", "examples", "kernel", "scripts", "skills", "tests", ".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "biome.json", "wrangler.jsonc"]) cpSync(name, join(at, name), { recursive: true });
   return at;
 };
 const bundled = async (at) => (await import(`${pathToFileURL(join(at, "kernel/source.ts")).href}?${Math.random()}`)).SOURCE;
