@@ -456,7 +456,7 @@ export const accountPage = (
     forkInbox = extra.forkInbox ?? [],
     legacyRpID = extra.legacyRpID ?? null,
     isOwner = Boolean(extra.isOwner);
-  const hasNativePasskey = Boolean(me && me.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
+  const hasNativePasskey = Boolean(me?.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
   const claimSignedIn = claim
     ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>`
     : "";

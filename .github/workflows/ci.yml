@@ -53,8 +53,7 @@ jobs:
           node-version: lts/*
           cache: npm
       - run: npm ci
-      # ESLint over the JavaScript that tsc never sees (the browser scripts, the tooling, the tests, the app), with the
-      # globals of the place each file runs in. Prettier holds the whole repository to one formatting.
+      # Biome, for both. biome.json says what it looks at, and which rules go for app/ alone.
       - run: npm run lint
       - run: npm run format:check
 

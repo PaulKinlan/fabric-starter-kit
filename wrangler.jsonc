@@ -22,11 +22,9 @@
       "tests",
       ".editorconfig",
       ".gitignore",
-      ".prettierignore",
       ".dev.vars.example",
       "app-env.d.ts",
-      "eslint.config.js",
-      "prettier.config.mjs",
+      "biome.json",
       "AGENTS.md",
       "README.md",
       "LICENSE",
@@ -34,8 +32,8 @@
       "package-lock.json",
       "tsconfig.checkjs.json",
       "tsconfig.json",
-      "wrangler.jsonc",
-    ],
+      "wrangler.jsonc"
+    ]
   },
   // Optional runtime overrides — omitted here so Deploy to Cloudflare only asks for SETUP_CODE.
   // Safe built-in defaults apply automatically:
@@ -50,5 +48,5 @@
   "worker_loaders": [{ "binding": "LOADER" }],
   "durable_objects": { "bindings": [{ "name": "KERNEL", "class_name": "Kernel" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Kernel"] }],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true }
 }
