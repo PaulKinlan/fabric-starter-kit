@@ -109,6 +109,13 @@ npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5e
 
 These pinned commands run the commit above, not newer code from the default branch.
 
-`npm run test:fast` checks the types and all that needs no server, in a few seconds. `npm test` also runs the whole site on an empty database.
+`npm run test:fast` checks the types and all that needs no server, in a few seconds. `npm test` also runs the whole site on an empty database. The resource-limit tests on `wrangler dev` verify the 10-second publish and 30-second hosted-fork response deadlines and assert that the loader is configured with separate CPU/subrequest caps. **`wrangler dev` does not enforce CPU time limits**, and outbound network is disabled for apps, so neither an infinite CPU loop nor a subrequest-heavy module can safely prove those limits locally. To check actual CPU termination, run the opt-in smoke test only on a fresh, disposable HTTPS deployment with an unused owner setup code and `REQUIRE_ACCOUNT_TO_PUBLISH=no`:
+
+```sh
+RESOURCE_LIMIT_SITE=https://your-disposable-worker.example RESOURCE_LIMIT_SETUP_CODE=your-code \
+  node --test tests/resource-limits.deployed.mjs
+```
+
+This test approves a hosted fork, publishes a guarded loop to the live app, checks that each loop is terminated while the owner page answers, and undoes the live publish in `finally`. Never run it against a production site. An aborted client request does **not** count as evidence that the CPU limit worked.
 
 GitHub Actions runs `npm ci`, `npm run typecheck`, `npm run validate` and `npm test` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).
