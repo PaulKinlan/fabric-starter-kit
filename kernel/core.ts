@@ -90,7 +90,7 @@ export function edits(a: string[], b: string[]): Edit[] {
       common[i * width + j] = x[i] === y[j] ? common[(i + 1) * width + j + 1] + 1 : Math.max(common[(i + 1) * width + j], common[i * width + j + 1]);
   const found: Edit[] = [];
   let current: Edit | null = null;
-  for (let i = 0, j = 0; i < x.length || j < y.length;) {
+  for (let i = 0, j = 0; i < x.length || j < y.length; ) {
     if (i < x.length && j < y.length && x[i] === y[j]) {
       i++;
       j++;

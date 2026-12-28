@@ -101,23 +101,24 @@ Check a change to the kernel with `npm run typecheck`. It passes straight after 
 
 ## Check it
 
-Validate your local `app/` folder and `wrangler.jsonc` before deploying, check the kernel's TypeScript, or check any live Fabric site (read-only):
+Check this checkout before you deploy, or check any live Fabric site (read-only):
 
 ```sh
-npm run validate                                        # local app/ + repo safety checks
-npm run typecheck                                       # the kernel's TypeScript, plus any JavaScript that opts in with // @ts-check
-npm run lint                                            # ESLint over the JavaScript: browser scripts, tooling, tests, and app
-npm run format:check                                    # Prettier over the whole tree; npx prettier --write <files> formats single files
-npm run validate:app -- examples/garden                 # validate any app folder
-npm run check -- https://example.com/                   # live site protocol & security checks. Without an address, the same as validate
-npm run check -- https://example.com/ --all-files --json
+npm run check                                           # everything local: app/ + repo safety, typecheck, lint, the formatting, the tests that need no server
+npm run check:app -- examples/garden                    # check any app folder
+npm run check:site -- https://example.com/              # live site protocol & security checks
+npm run check:site -- https://example.com/ --all-files --json
+npm run lint                                            # Biome alone, over all the code
+npm run format                                          # write the formatting the check wants; format:check only looks
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec # run via npx in any project
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://example.com/
 ```
 
-These pinned commands run the commit above, not newer code from the default branch.
+These pinned commands run the commit above, not newer code from the default branch. npm 12 refuses packages from Git unless you allow them, so there it is `npx --yes --allow-git=all github:…`.
 
-`npm run test:fast` checks the types and all that needs no server, in a few seconds. `npm test` also runs the whole site on an empty database. The resource-limit tests on `wrangler dev` verify the 10-second publish and 30-second hosted-fork response deadlines and assert that the loader is configured with separate CPU/subrequest caps. **`wrangler dev` does not enforce CPU time limits**, and outbound network is disabled for apps, so neither an infinite CPU loop nor a subrequest-heavy module can safely prove those limits locally. To check actual CPU termination, run the opt-in smoke test only on a fresh, disposable HTTPS deployment with an unused owner setup code and `REQUIRE_ACCOUNT_TO_PUBLISH=no`:
+The older names still work: `validate` (also `npx fabric-check`) takes an app folder or an address, and `validate:app` and `validate:site` are the same as their `check:` names. `npm test` adds the whole site on an empty database; `test:site` runs that part alone. `npm run test:browser` opens its pages in Chromium, which `npx playwright install chromium` gets once.
+
+The resource-limit tests on `wrangler dev` verify the 10-second publish and 30-second hosted-fork response deadlines and assert that the loader is configured with separate CPU/subrequest caps. **`wrangler dev` does not enforce CPU time limits**, and outbound network is disabled for apps, so neither an infinite CPU loop nor a subrequest-heavy module can safely prove those limits locally. To check actual CPU termination, run the opt-in smoke test only on a fresh, disposable HTTPS deployment with an unused owner setup code and `REQUIRE_ACCOUNT_TO_PUBLISH=no`:
 
 ```sh
 RESOURCE_LIMIT_SITE=https://your-disposable-worker.example RESOURCE_LIMIT_SETUP_CODE=your-code \
@@ -126,4 +127,4 @@ RESOURCE_LIMIT_SITE=https://your-disposable-worker.example RESOURCE_LIMIT_SETUP_
 
 This test approves a hosted fork, publishes a guarded loop to the live app, checks that each loop is terminated while the owner page answers, and undoes the live publish in `finally`. Never run it against a production site. An aborted client request does **not** count as evidence that the CPU limit worked.
 
-GitHub Actions runs `npm ci`, `npm run typecheck`, `npm run validate` and `npm test` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).
+GitHub Actions runs `npm ci`, `npm run check`, `npm test` and `npm run test:browser` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).

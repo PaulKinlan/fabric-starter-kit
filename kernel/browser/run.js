@@ -115,7 +115,8 @@ seedData = live.data;
 currentFiles = change.app;
 currentRevision = change.revision ?? "";
 if (change.note) document.title = change.note.trim().split("\n")[0].slice(0, 120);
-frame.src = frame.src; // eslint-disable-line no-self-assign -- setting src again restarts the frame, which may have loaded before this script listened.
+// biome-ignore lint/correctness/noSelfAssign: setting src again restarts the frame, which may have loaded before this script listened.
+frame.src = frame.src;
 if (frameReady) bootFrame();
 
 // Poll for agent updates to this fork while keeping local IndexedDB draft state intact.
