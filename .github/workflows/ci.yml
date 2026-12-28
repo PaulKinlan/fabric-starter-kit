@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WRANGLER_SEND_METRICS: "false" # tests/site.test.mjs starts `wrangler dev`, which would otherwise ask about telemetry.
+  WRANGLER_SEND_METRICS: "false" # tests/site-*.test.mjs start `wrangler dev`, which would otherwise ask about telemetry.
 
 jobs:
   check:
