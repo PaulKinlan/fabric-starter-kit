@@ -48,8 +48,8 @@ const record = (response, rev = revision, map = app) => {
   response.setHeader("content-type", "application/json");
   response.end(JSON.stringify({ id: "12345678-1234-4234-8234-123456789abc", note: "A pinned fork", status: "open", revision: rev, app: map }));
 };
-reply = (request, response) => record(response);
-const again = () => (reply = (request, response) => record(response));
+reply = (_request, response) => record(response);
+const again = () => (reply = (_request, response) => record(response));
 
 // Runs scripts/bundle-source.mjs in a fresh copy of the repository, the way wrangler does before a deploy.
 // The copy list is wrangler.jsonc's watch_dir — the same list bundle-source publishes — plus wrangler.jsonc itself.
@@ -133,7 +133,7 @@ test("a redirect stands between the deployer and the record, and is refused", as
 });
 
 test("a record without a revision can't be pinned", async () => {
-  reply = (request, response) => {
+  reply = (_request, response) => {
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ id: "12345678-1234-4234-8234-123456789abc", note: "Words only", app: null, revision: null }));
   };
@@ -144,7 +144,7 @@ test("a record without a revision can't be pinned", async () => {
 });
 
 test("the downloaded app is validated without being run, and a broken one refuses before anything is written", async () => {
-  reply = (request, response) => record(response, rejected, secretApp);
+  reply = (_request, response) => record(response, rejected, secretApp);
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${rejected}` });
   again();
   fail(run, "an app that fails validate-app must fail the build");
@@ -160,7 +160,7 @@ test("validating the fork's app never executes its code in the build", async () 
     ...app,
     "app/index.js": `process.stdout.write("${canary}");\nprocess.exit?.(7);\nexport default { fetch: () => new Response("pinned app") };\n`,
   };
-  reply = (request, response) => record(response, revisionOf(kernelFiles({ ...files, ...shouting })), shouting);
+  reply = (_request, response) => record(response, revisionOf(kernelFiles({ ...files, ...shouting })), shouting);
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${revisionOf(kernelFiles({ ...files, ...shouting }))}` });
   again();
   assert.equal(run.status, 0, run.out);
@@ -169,7 +169,7 @@ test("validating the fork's app never executes its code in the build", async () 
 });
 
 test("a path that leaves app/ is refused", async () => {
-  reply = (request, response) => record(response, revision, { "app/index.js": app["app/index.js"], "../kernel/worker.ts": "evil" });
+  reply = (_request, response) => record(response, revision, { "app/index.js": app["app/index.js"], "../kernel/worker.ts": "evil" });
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${revision}` });
   again();
   fail(run, "an escaping path must fail");

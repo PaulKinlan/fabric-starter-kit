@@ -65,7 +65,7 @@ Core `app/` contract (see `AGENTS.md` in `fabric-starter-kit` for full details):
 - Use relative URLs (`href="style.css"`, `action="plant"`, `location: "./"`), plain `.js` ES modules with explicit relative paths, no circular imports, and a `<head>` on every HTML page.
 - No cookies, `localStorage`, or root-scope service workers in `app/`.
 - Never commit secrets or deploy to the user's Cloudflare account without asking first.
-- After deploy: run `npm run claim -- https://<site>/` (give the one-time link only to the owner) and `npm run check -- https://<site>/`.
+- After deploy: run `npm run claim -- https://<site>/` (give the one-time link only to the owner) and `npm run check:site -- https://<site>/`.
 
 ## 3. Add Fabric incrementally to an existing site
 
@@ -80,8 +80,8 @@ Never advertise endpoints or merge buttons in `/_fabric` that the site does not 
 ## 4. Security and protocol audit checklist
 
 - Run the deterministic local/live validator when available:
-  - Local `app/` + `wrangler.jsonc`: `npm run validate` (or `node scripts/validate-app.mjs <appDir>`)
-  - Live site (read-only): `npm run check -- https://<site>/` (or `npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://<site>/ --all-files`)
+  - Local `app/` + `wrangler.jsonc`: `npm run check:app` (or `node scripts/validate-app.mjs <appDir>`)
+  - Live site (read-only): `npm run check:site -- https://<site>/` (or `npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://<site>/ --all-files`)
 - **Dynamic Workers / server code:** `env: {}`, `globalOutbound: null`, `no_nodejs_compat`, `limits: { cpuMs, subRequests }`, parent wall-clock timeout with facet abort, rate limits, and fault circuit breakers. Do not clone live private data into unmerged PR previews.
 - **Browser sandboxing:** Send `Content-Security-Policy: sandbox` (without `allow-same-origin`) on app/preview responses. If users need persistence across reloads in sandboxed previews, broker a scoped shadow draft over `MessageChannel` from the trusted host shell rather than dropping the sandbox.
 - **Auth & headers:** Strip cookies and `Authorization` before app code runs; strip `Set-Cookie` and policy headers from app answers; never return `Access-Control-Allow-Origin: *` for authenticated responses; require same-origin `Origin` on owner mutations; hash-pin owner approve/merge actions.

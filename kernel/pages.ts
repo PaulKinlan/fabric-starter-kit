@@ -456,7 +456,7 @@ export const accountPage = (
     forkInbox = extra.forkInbox ?? [],
     legacyRpID = extra.legacyRpID ?? null,
     isOwner = Boolean(extra.isOwner);
-  const hasNativePasskey = Boolean(me && me.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
+  const hasNativePasskey = Boolean(me?.passkeys.some((pk) => (pk.rpId || (legacyRpID ?? host)) === host));
   const claimSignedIn = claim
     ? `<div class="panel" id="agent-claim-card" data-claim-id="${escape(claim.id)}"><h3>Approve agent pairing</h3><p>Agent <strong>${escape(claim.name)}</strong> wants to act as you (scopes: <code>${escape(claim.scopes.join(", "))}</code>).</p><p class="actions"><button id="agent-approve" class="main" type="button">Approve &amp; get confirmation code</button></p><div id="agent-claim-result" role="status"></div></div>`
     : "";
@@ -751,7 +751,7 @@ export const tryPage = () =>
 </div>
 <section id="import-panel" class="import-panel" hidden>
 <label for="import-json">Paste an agent JSON bundle (<code>{"note", "changes"}</code> or <code>{"app/index.js": "..."}</code>)</label>
-<textarea id="import-json" rows="6" spellcheck="false" placeholder='{"note": "My app", "changes": [{"path": "app/index.js", "new": "export default { fetch() { return new Response(\"Hello\"); } }"}]}'></textarea>
+<textarea id="import-json" rows="6" spellcheck="false" placeholder='{"note": "My app", "changes": [{"path": "app/index.js", "new": "export default { fetch() { return new Response(\\"Hello\\"); } }"}]}'></textarea>
 <div class="actions"><button id="import-load" class="main ide-btn" type="button">Load &amp; Run</button> <button id="import-close" class="quiet ide-btn" type="button">Close</button> <span id="import-status" role="status"></span></div>
 </section>
 <div class="try-git" id="git-bar"><label for="git-url" id="git-label">Clone with Git</label><input id="git-url" readonly spellcheck="false"><button id="git-copy" class="quiet" type="button">Copy git clone</button><a class="button main" id="git-deploy" href="/_fabric/fork">Deploy</a></div>
