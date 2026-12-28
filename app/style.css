@@ -1,7 +1,7 @@
 /* The cloth on top is undyed until someone types what they want. copy.txt then weaves a pattern from their words. */
 :root {
   font:
-    18px/1.55 "Avenir Next",
+    18px / 1.55 "Avenir Next",
     Seravek,
     "Segoe UI Variable Text",
     "Segoe UI",
@@ -429,7 +429,7 @@ li::marker {
   flex: 1;
   min-width: 0;
   font:
-    13.5px/1.4 ui-monospace,
+    13.5px / 1.4 ui-monospace,
     SFMono-Regular,
     Menlo,
     Consolas,

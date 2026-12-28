@@ -107,7 +107,7 @@ export function browserOf(agent: string | null): string {
   const text = agent ?? "",
     [, name, version] = /\b(Edg|OPR|SamsungBrowser|Firefox|FxiOS|CriOS|(?:Headless)?Chrome)\/(\d+)/.exec(
       text.replace(/Chrome(?=.*\b(?:Edg|OPR|SamsungBrowser)\/)/, ""),
-    ) ?? [, /Safari\//.test(text) ? "Safari" : "", /Version\/(\d+)/.exec(text)?.[1] ?? ""];
+    ) ?? ["", /Safari\//.test(text) ? "Safari" : "", /Version\/(\d+)/.exec(text)?.[1] ?? ""];
   const names: Record<string, string> = { Edg: "Edge", OPR: "Opera", SamsungBrowser: "Samsung Internet", FxiOS: "Firefox", CriOS: "Chrome" };
   if (!name) return "";
   const system = /Android/.test(text)
