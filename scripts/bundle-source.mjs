@@ -1,15 +1,27 @@
 // Writes kernel/source.ts: every file of this repository, as text. A deployed Worker can't read its repository, and a Fabric site
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { stripJsonc } from "./jsonc.mjs";
 import { SECRET_PATH_RE } from "./shared.mjs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
-const folders = ["app", "examples", "kernel", "scripts", "skills", "tests"];
-const files = [".gitignore", ".dev.vars.example", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"];
-for (const folder of folders)
-  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
-    if (entry.isFile()) files.push(`${entry.parentPath}/${entry.name}`.replaceAll("\\", "/"));
+// What to publish is the one list in wrangler.jsonc: build.watch_dir. Wrangler watches it during `npm run dev` and reruns
+// this script when anything under it changes, and the same list here says what to embed, so the two can't drift.
+const watch = JSON.parse(stripJsonc(readFileSync("wrangler.jsonc", "utf8"))).build?.watch_dir;
+if (!Array.isArray(watch) || watch.length === 0) throw new Error("wrangler.jsonc has no build.watch_dir. It is the list of what this site publishes.");
+const files = [];
+for (const entry of watch) {
+  if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Error(`watch_dir entry ${entry} isn't a relative path inside this repository.`);
+  let stats;
+  try { stats = statSync(entry); } catch {
+    throw new Error(`watch_dir lists ${entry}, but there is no such file or folder to publish.`);
+  }
+  if (stats.isDirectory()) {
+    for (const found of readdirSync(entry, { recursive: true, withFileTypes: true }))
+      if (found.isFile()) files.push(`${found.parentPath}/${found.name}`.replaceAll("\\", "/"));
+  } else files.push(entry);
+}
 // All of this becomes public. So a name that keys have stops the build, and what an editor or a system hides in a folder stays out.
 const secret = files.filter((path) => SECRET_PATH_RE.test(path));
 if (secret.length) throw new Error(`${secret.join(", ")} looks like a secret, and everything in these folders is published. Move it out of them.`);

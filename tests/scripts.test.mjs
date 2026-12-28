@@ -50,14 +50,6 @@ test("the bundle has no secret and nothing hidden in it", async (t) => {
   }
 });
 
-test("wrangler dev watches all that the bundle has", async () => {
-  const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/([,{[]\s*)\/\/.*$/gm, "$1")), watched = config.build.watch_dir;
-  const { SOURCE } = await import("../kernel/source.ts");
-  for (const path of Object.keys(SOURCE)) assert.ok(watched.some((one) => path === one || path.startsWith(`${one}/`)), `${path} isn't in watch_dir, so a change to it is missed`);
-  for (const path of watched) assert.ok(existsSync(path), `${path} is in watch_dir and doesn't exist`);
-  assert.ok(!watched.includes("kernel") && !watched.includes("kernel/source.ts"), "the build writes kernel/source.ts, so watching it would never end");
-});
-
 test("only the blank page has the starter's name", { skip: existsSync("app/copy.txt") ? false : "app/ holds another app" }, (t) => {
   assert.equal(appHash("app"), STARTER_APP_HASH, "app/ changed. If it is still the blank page, run npm run starter");
   const at = copy(t);

@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { stripJsonc } from "./jsonc.mjs";
 import { isMain, SECRET_PATH_RE } from "./shared.mjs";
 
 const BIGGEST_FILE = 500_000;
@@ -14,30 +15,6 @@ const UNCOMPILED_RE = /\.(ts|tsx|jsx|mjs|cjs)$/i;
 const stripComments = (src) => src
   .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
   .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
-
-const stripJsonc = (raw) => {
-  let out = "", inStr = false, esc = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i], next = raw[i + 1];
-    if (inStr) {
-      out += ch;
-      if (esc) esc = false;
-      else if (ch === "\\") esc = true;
-      else if (ch === "\"") inStr = false;
-      continue;
-    }
-    if (ch === "\"") { inStr = true; out += ch; continue; }
-    if (ch === "/" && next === "/") { while (i < raw.length && raw[i] !== "\n") i++; out += "\n"; continue; }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) { if (raw[i] === "\n") out += "\n"; i++; }
-      i++;
-      continue;
-    }
-    out += ch;
-  }
-  return out.replace(/,\s*([}\]])/g, "$1");
-};
 
 const listFiles = (root) => {
   const out = [];
