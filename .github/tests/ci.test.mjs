@@ -8,11 +8,20 @@ import { test } from "node:test";
 const root = new URL("../../", import.meta.url);
 // Nothing is read until a test asks, so a missing file fails that test, and not the whole file.
 const read = (path) => {
-  try { return readFileSync(new URL(path, root), "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; }
+  try {
+    return readFileSync(new URL(path, root), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
 };
 const workflows = () => {
   let names = [];
-  try { names = readdirSync(new URL(".github/workflows/", root)); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  try {
+    names = readdirSync(new URL(".github/workflows/", root));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   return names.filter((name) => /\.ya?ml$/.test(name)).map((name) => [name, read(`.github/workflows/${name}`)]);
 };
 const dependabot = () => read(".github/dependabot.yml");
@@ -56,5 +65,5 @@ test("CI runs the checks AGENTS.md names on pull requests and pushes to main, an
   assert.match(ci, /^on:[\s\S]*?\bschedule:/m, `${name}: no scheduled run, so a new advisory in an unchanged lockfile is never seen`);
   // npm run check is the one documented path: AGENTS.md step 5 names exactly what runs here.
   for (const command of ["npm ci", "npm run check", "npm test", "npm audit --omit=dev"]) assert.ok(ci.includes(command), `${name}: ${command}`);
-  assert.doesNotMatch(ci, /\bnpm run (?:validate|typecheck)\b/, `${name}: run npm run check, the one documented path, not its parts`);
+  assert.doesNotMatch(ci, /\bnpm run (?:validate|typecheck|lint|format:check)\b/, `${name}: run npm run check, the one documented path, not its parts`);
 });

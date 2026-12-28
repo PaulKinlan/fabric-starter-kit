@@ -9,8 +9,9 @@ import { isBlank, ownApp, sha, startSite } from "./harness.mjs";
 
 const app = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
 after(app.stop);
-const { site, folder, get, post, live, pull, offer } = app;
-const admin = await app.setUp(), owner = admin.form;
+const { site, folder, get, post, pull } = app;
+const admin = await app.setUp(),
+  owner = admin.form;
 
 test("a stranger can find and read the source, and every hash is right", async () => {
   const front = await get("/");
@@ -18,9 +19,11 @@ test("a stranger can find and read the source, and every hash is right", async (
   assert.match(front.headers.get("link"), /rel="fabric"/);
   assert.match(await front.text(), /<base href="\/">/);
   assert.match(await (await get("/llms.txt")).text(), /_fabric\/pull-requests/);
-  const about = await (await get("/_fabric", { accept: "application/json" })).json(), files = await (await get(about.source)).json();
+  const about = await (await get("/_fabric", { accept: "application/json" })).json(),
+    files = await (await get(about.source)).json();
   assert.equal(about.protocol, "https://fabric.stevekrouse.com/protocol");
-  for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", "skills/fabric/SKILL.md", ".gitignore"]) assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
+  for (const path of ["app/index.js", "kernel/worker.ts", "AGENTS.md", "skills/fabric/SKILL.md", ".gitignore"])
+    assert.equal(sha(Buffer.from(await (await get(`/_fabric/source/live/${path}`)).arrayBuffer())).toString("hex"), files[path], path);
   assert.match((await get("/_fabric/source/live/app/page.html")).headers.get("content-type"), /text\/plain/);
   assert.equal((await get("/_fabric/source/live/.dev.vars")).status, 404);
   const icoFallback = await get("/favicon.ico");
@@ -36,14 +39,18 @@ test("the site is a Git remote", () => {
 });
 
 test("a request can't make the site unpack or read without end", async () => {
-  assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", headers: { "content-encoding": "gzip" }, body: gzipSync(Buffer.alloc(30_000_000)) })).status, 413);
+  assert.equal(
+    (await fetch(`${site}/git-upload-pack`, { method: "POST", headers: { "content-encoding": "gzip" }, body: gzipSync(Buffer.alloc(30_000_000)) })).status,
+    413,
+  );
   assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", headers: { "content-encoding": "gzip" }, body: "not gzip" })).status, 400);
   assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", body: Buffer.alloc(300_000, "0") })).status, 413);
   for (const path of ["/_fabric/source/live/%E0%A4%A", "/_fabric/source/live/%"]) assert.equal((await get(path)).status, 404, path);
 });
 
 test("an agent without an account makes an app, and app/ runs", async () => {
-  const sent = await post("/_fabric/forks", { note: "A blank page", changes: ownApp }), made = await sent.json();
+  const sent = await post("/_fabric/forks", { note: "A blank page", changes: ownApp }),
+    made = await sent.json();
   assert.equal(sent.status, 201);
   assert.equal(made.url, `${site}/_fabric/try#change=${made.id}`);
   assert.equal(made.gitUrl, `${site}/_fabric/git/forks/${made.id}`);
@@ -97,7 +104,8 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
   // What the script says names the button that is on the page, and it promises no tab that a browser would block.
-  const deployScript = await (await get("/_fabric/browser/fork-deploy.js")).text(), connect = "Connect repo in Cloudflare";
+  const deployScript = await (await get("/_fabric/browser/fork-deploy.js")).text(),
+    connect = "Connect repo in Cloudflare";
   assert.ok(deployScript.includes("split,splitposition=right,splitsize=55") && forkDeployHtml.includes(`>${connect}</a>`));
   assert.ok(deployScript.includes(`Import complete! Click ${connect}`) && !/make sure it's public|click Deploy|Auto-open/i.test(deployScript + forkDeployHtml));
   assert.equal(deployScript.match(/window\.open\(/g).length, 1, "only in the click on Copy Git URL");
@@ -130,9 +138,23 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   if (!isBlank) return;
   assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
   const frontHtml = await (await get("/")).text();
-  for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
-  for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"]) assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
-  for (const marker of ["AGENTS.md", "npx skills add PaulKinlan/fabric-starter-kit", "/_fabric/source/live/skills/fabric/SKILL.md", "git clone ", "/_fabric/try", "/_fabric/fork", "id=\"agent-live\"", '<textarea id="want"', 'id="voice-btn"', "data-site="]) assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
+  for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"])
+    assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
+  for (const proto of ["antigravity://open?prompt={q}", "codex://new?prompt={q}", "claude://claude.ai/new?q={q}", "claude-cli://open?q={q}"])
+    assert.ok(frontHtml.includes(`data-protocol="${proto}"`), proto);
+  for (const marker of [
+    "AGENTS.md",
+    "npx skills add PaulKinlan/fabric-starter-kit",
+    "/_fabric/source/live/skills/fabric/SKILL.md",
+    "git clone ",
+    "/_fabric/try",
+    "/_fabric/fork",
+    'id="agent-live"',
+    '<textarea id="want"',
+    'id="voice-btn"',
+    "data-site=",
+  ])
+    assert.ok(frontHtml.includes(marker), `homepage missing ${marker}`);
   const voicePageRes = await get("/_fabric/voice");
   assert.equal(voicePageRes.status, 200);
   assert.match(voicePageRes.headers.get("content-type"), /text\/html/);
@@ -150,7 +172,8 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.equal(appManifest.status, 200);
   assert.match(appManifest.headers.get("content-type"), /application\/manifest\+json/);
   assert.equal((await appManifest.json()).short_name, "Fabric");
-  for (const meta of ['rel="icon"', 'rel="manifest"', 'name="theme-color"', 'property="og:title"']) assert.ok(frontHtml.includes(meta), `homepage missing ${meta}`);
+  for (const meta of ['rel="icon"', 'rel="manifest"', 'name="theme-color"', 'property="og:title"'])
+    assert.ok(frontHtml.includes(meta), `homepage missing ${meta}`);
   const kernelFavicon = await get("/_fabric/browser/favicon.svg");
   assert.equal(kernelFavicon.status, 200);
   assert.match(kernelFavicon.headers.get("content-type"), /image\/svg\+xml/);
@@ -160,6 +183,14 @@ test("an agent without an account makes an app, and app/ runs", async () => {
 
 test("deterministic checkSite passes against the live starter site", async () => {
   const report = await checkSite(site, { allFiles: true });
-  assert.equal(report.ok, true, JSON.stringify(report.checks.filter((c) => c.level === "FAIL"), null, 2));
+  assert.equal(
+    report.ok,
+    true,
+    JSON.stringify(
+      report.checks.filter((c) => c.level === "FAIL"),
+      null,
+      2,
+    ),
+  );
   assert.equal(report.failed, 0);
 });

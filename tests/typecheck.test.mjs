@@ -11,7 +11,8 @@ const made = ["worker-configuration.d.ts", "kernel/source.ts"]; // Made by scrip
 const notInACheckout = /^(?:\.git|\.wrangler|node_modules|fleet-reports)(?:\/|$)|^\.dev\.vars$/;
 
 test("npm run typecheck passes on a clean checkout", { timeout: 180_000 }, () => {
-  const root = process.cwd(), dir = mkdtempSync(join(tmpdir(), "fabric-typecheck-"));
+  const root = process.cwd(),
+    dir = mkdtempSync(join(tmpdir(), "fabric-typecheck-"));
   try {
     // A clean checkout is what git tracks: nothing that scripts make, no local state and no secrets.
     cpSync(root, dir, { recursive: true, filter: (path) => !notInACheckout.test(relative(root, path)) && !made.includes(relative(root, path)) });

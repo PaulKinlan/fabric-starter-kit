@@ -96,10 +96,12 @@ Check a change to the kernel with `npm run typecheck`. It passes straight after 
 Check this checkout before you deploy, or check any live Fabric site (read-only):
 
 ```sh
-npm run check                                           # everything local: app/ + repo safety, typecheck, the tests that need no server
+npm run check                                           # everything local: app/ + repo safety, typecheck, lint, the formatting, the tests that need no server
 npm run check:app -- examples/garden                    # check any app folder
 npm run check:site -- https://example.com/              # live site protocol & security checks
 npm run check:site -- https://example.com/ --all-files --json
+npm run lint                                            # ESLint alone, over the JavaScript
+npm run format                                        # write the formatting the check wants; format:check only looks
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec # run via npx in any project
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://example.com/
 ```

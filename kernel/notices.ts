@@ -4,18 +4,41 @@
 import { Refused } from "./core.ts";
 
 export type Kind = "message" | "pull" | "problem";
-export interface Notice { id: number; kind: Kind; path: string; at: number }
-export interface HookInfo { id: string; host: string; end: string; kinds: Kind[]; sent: number | null; wrong: string | null; paused: boolean }
-export const KINDS: Record<Kind, [one: string, many: string]> = { message: ["message", "messages"], pull: ["pull request", "pull requests"], problem: ["problem", "problems"] };
+export interface Notice {
+  id: number;
+  kind: Kind;
+  path: string;
+  at: number;
+}
+export interface HookInfo {
+  id: string;
+  host: string;
+  end: string;
+  kinds: Kind[];
+  sent: number | null;
+  wrong: string | null;
+  paused: boolean;
+}
+export const KINDS: Record<Kind, [one: string, many: string]> = {
+  message: ["message", "messages"],
+  pull: ["pull request", "pull requests"],
+  problem: ["problem", "problems"],
+};
 
 // Things that come together go together, and then it is quiet for a while, so that no stranger can make this ring all day.
-export const GATHER = 5000, QUIET = 5 * 60_000, MOST_FAILURES = 10;
+export const GATHER = 5000,
+  QUIET = 5 * 60_000,
+  MOST_FAILURES = 10;
 // A minute, two, four, up to six hours. After ten times it stops until the owner sends a test that arrives.
 export const nextTry = (failures: number) => Math.min(60_000 * 2 ** (failures - 1), 6 * 3_600_000);
 
 export function readHook(address: string, kinds: string[], site: URL): { address: string; kinds: Kind[] } {
   let to: URL;
-  try { to = new URL(address.trim()); } catch { throw new Refused(400, "That isn't an address"); }
+  try {
+    to = new URL(address.trim());
+  } catch {
+    throw new Refused(400, "That isn't an address");
+  }
   const local = (url: URL) => /^(localhost|127\.0\.0\.1)$/.test(url.hostname);
   if (to.protocol !== "https:" && !(to.protocol === "http:" && local(to) && local(site))) throw new Refused(400, "The address has to start with https://");
   if (to.username || to.password) throw new Refused(400, "Leave the name and password out of the address");
@@ -44,7 +67,8 @@ export function hookBody(address: string, text: string, more: { site: string; id
 
 const xml = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export function feedOf(notices: Notice[], site: string, since: number): string {
-  const host = xml(new URL(site).host), when = (at: number) => new Date(at).toISOString();
+  const host = xml(new URL(site).host),
+    when = (at: number) => new Date(at).toISOString();
   return `<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 <title>For the owner of ${host}</title>

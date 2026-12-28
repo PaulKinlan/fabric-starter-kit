@@ -1,0 +1,13 @@
+# Prettier takes the files that are code. These are not: prose (the formatter would rewrap words), files with no parser,
+# and the two files that scripts make on every typecheck (kernel/source.ts, worker-configuration.d.ts).
+package-lock.json
+LICENSE
+.gitignore
+.dev.vars*
+*.md
+*.svg
+*.txt
+*.webmanifest
+kernel/source.ts
+worker-configuration.d.ts
+fleet-reports/

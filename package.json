@@ -12,12 +12,15 @@
     "deploy": "wrangler deploy",
     "bundle": "node scripts/bundle-source.mjs",
     "types": "wrangler types",
-    "typecheck": "npm run types && npm run bundle && tsc --noEmit",
+    "typecheck": "npm run types && npm run bundle && tsc --noEmit && tsc --noEmit -p tsconfig.checkjs.json",
     "pretest": "npm run bundle",
     "test": "node --test tests/*.test.mjs",
     "pretest:site": "npm run bundle",
     "test:site": "node --test tests/site-*.test.mjs tests/owners.test.mjs tests/running.test.mjs tests/resource-limits.test.mjs",
-    "test:fast": "npm run typecheck && node --test tests/browser-files.test.mjs tests/core.test.mjs tests/notices.test.mjs tests/passkeys.test.mjs tests/readme.test.mjs tests/reports.test.mjs tests/scripts.test.mjs tests/validate.test.mjs tests/watch-dir.test.mjs",
+    "test:fast": "npm run typecheck && node --test tests/browser-files.test.mjs tests/core.test.mjs tests/lint.test.mjs tests/notices.test.mjs tests/passkeys.test.mjs tests/readme.test.mjs tests/reports.test.mjs tests/scripts.test.mjs tests/validate.test.mjs tests/watch-dir.test.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "check": "node scripts/check.mjs",
     "check:app": "node scripts/validate-app.mjs",
     "check:site": "node scripts/check-site.mjs",
@@ -38,6 +41,11 @@
     "@simplewebauthn/server": "^14.2.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
     "typescript": "^7.1.2",
     "wrangler": "^4.177.0"
   }

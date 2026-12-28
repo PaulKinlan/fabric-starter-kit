@@ -22,8 +22,7 @@ env:
 
 jobs:
   check:
-    name: Check and test (Node ${{ matrix.node-version }})
-    runs-on: ubuntu-latest
+    name: Check and test (Node ${{ matrix.node-version }})    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -38,7 +37,7 @@ jobs:
           cache: npm
       - run: node --test .github/tests/ci.test.mjs # This workflow and dependabot.yml, as text. Needs nothing installed.
       - run: npm ci
-      - run: npm run check # The one documented path: the rules for app/, then typecheck and the tests that need no server. Makes what it needs itself, so it passes on a clean checkout.
+      - run: npm run check # The one documented path: the rules for app/, then typecheck, the lint and the tests that need no server, then the formatting. Makes what it needs itself, so it passes on a clean checkout.
       - run: npm test
 
   audit:
