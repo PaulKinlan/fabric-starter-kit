@@ -1,28 +1,19 @@
 // The whole site, on `wrangler dev` with an empty database: what a stranger, the owner and the owner's agent can do.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { gzipSync, inflateSync } from "node:zlib";
 import { checkSite } from "../scripts/check-site.mjs";
+import { code, startSite } from "./harness.mjs";
 
-const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
-const folder = mkdtempSync(join(tmpdir(), "fabric-"));
-let server, cookie, agent, account;
-
-before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:no", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
-  for (let i = 0; i < 90; i++) {
-    if (await fetch(`${site}/_fabric`).then((r) => r.ok, () => false)) return;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  throw new Error("wrangler dev didn't start");
-});
-after(() => process.kill(-server.pid));
+const { port, site, folder, stop } = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
+let cookie, agent, account;
+after(stop);
 
 const get = (path, headers = {}) => fetch(site + path, { headers, redirect: "manual" });
 const post = (path, body, headers = {}) => fetch(site + path, { method: "POST", redirect: "manual", headers, body: typeof body === "string" || body instanceof URLSearchParams ? body : JSON.stringify(body) });
@@ -366,7 +357,11 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(!forkDeployHtml.includes("deploy.workers.cloudflare.com"));
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
-  assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
+  // What the script says names the button that is on the page, and it promises no tab that a browser would block.
+  const deployScript = await (await get("/_fabric/browser/fork-deploy.js")).text(), connect = "Connect repo in Cloudflare";
+  assert.ok(deployScript.includes("split,splitposition=right,splitsize=55") && forkDeployHtml.includes(`>${connect}</a>`));
+  assert.ok(deployScript.includes(`Import complete! Click ${connect}`) && !/make sure it's public|click Deploy|Auto-open/i.test(deployScript + forkDeployHtml));
+  assert.equal(deployScript.match(/window\.open\(/g).length, 1, "only in the click on Copy Git URL");
   const repoWrangler = readFileSync("wrangler.jsonc", "utf8");
   assert.doesNotMatch(repoWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "wrangler.jsonc omits PASSKEY_HOME and ADDRESSES from active vars");
   const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");
@@ -550,7 +545,7 @@ test("a fork that runs here never gets a visitor's ticket, and can't ask for a p
   assert.equal(answer.headers.get("www-authenticate"), null);
 });
 
-test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async () => {
+test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async (t) => {
   // Check account page shows Account ID + claim-code prompt generator.
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
   assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
@@ -588,16 +583,17 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const made = await offer(ownApp, "Blank page check", await live());
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();
-  if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
-  if (isBlank) assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
-  if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
 
   // Exact unmodified stock starter app may mint claim codes inline via fabric-ticket (never cookie alone or foreign origin).
   const pageTicket = await form(account);
   assert.ok(pageTicket);
-  if (isBlank) {
+  // Says that it was left out, once app/ holds another app: nothing else here checks the inline codes.
+  await t.test("the blank first page can make a claim code", { skip: isBlank ? false : "app/ isn't the blank page any more" }, async () => {
+    assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
+    assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+    assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
     const preflightClaim = await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } });
     assert.equal(preflightClaim.status, 204);
     assert.equal(preflightClaim.headers.get("access-control-allow-origin"), "null");
@@ -612,7 +608,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
     assert.equal(inlineClaimRes.status, 200);
     const inlineClaimed = await inlineClaimRes.json();
     assert.equal((await accountPost("agent-revoke", { agentId: inlineClaimed.agentId }, { cookie: account })).status, 200);
-  }
+  });
 
   await owner("undo", { id: await live() });
 
@@ -1026,17 +1022,8 @@ test("a key that was taken back and a session that ended don't work", async () =
 });
 
 test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs while keeping reads and inbox open", async () => {
-  const gatedPort = 25_000 + Math.floor(Math.random() * 15_000);
-  const gatedSite = `http://localhost:${gatedPort}`;
-  const gatedDir = mkdtempSync(join(tmpdir(), "fabric-gated-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const { site: gatedSite, stop } = await startSite();
   try {
-    let up = false;
-    for (let i = 0; i < 60; i++) {
-      if (await fetch(`${gatedSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    assert.ok(up, "gated wrangler dev started");
     const info = await (await fetch(`${gatedSite}/_fabric`, { headers: { accept: "application/json" } })).json();
     assert.equal(info.starterKit.requireAccountToPublish, true);
     const anonFork = await fetch(`${gatedSite}/_fabric/forks`, { method: "POST", body: JSON.stringify({ note: "x", changes: heading("A", "B") }) });
@@ -1049,15 +1036,12 @@ test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs w
     const inboxRes = await fetch(`${gatedSite}/_fabric/inbox`, { method: "POST", body: "Anonymous question" });
     assert.equal(inboxRes.status, 202);
   } finally {
-    process.kill(-proc.pid);
+    stop();
   }
 });
 
 test("passkey domain migration supports legacy ROR sign-in and native owner/visitor re-registration", async () => {
-  const migPort = 26_000 + Math.floor(Math.random() * 14_000);
-  const migSite = `http://localhost:${migPort}`;
-  const migDir = mkdtempSync(join(tmpdir(), "fabric-mig-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(migPort), "--persist-to", migDir, "--var", `SETUP_CODE:${code}`, "--var", "PASSKEY_HOME:legacy.example", "--var", `ADDRESSES:localhost:${migPort}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const { site: migSite, stop } = await startSite({ vars: (port) => ({ PASSKEY_HOME: "legacy.example", ADDRESSES: `localhost:${port}` }) });
   const migPasskey = (rpId) => {
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
     const clientJson = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: migSite, crossOrigin: false }));
@@ -1079,17 +1063,10 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
   };
   const migPost = (path, body, headers = {}) => fetch(migSite + path, { method: "POST", headers: { origin: migSite, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   try {
-    let up = false;
-    for (let i = 0; i < 60; i++) {
-      if (await fetch(`${migSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    assert.ok(up, "migration wrangler dev started");
-
     // 1. Related Origin Requests JSON is served with expected origin.
     const rorRes = await fetch(`${migSite}/.well-known/webauthn`);
     assert.equal(rorRes.status, 200);
-    assert.deepEqual(await rorRes.json(), { origins: [`https://localhost:${migPort}`] });
+    assert.deepEqual(await rorRes.json(), { origins: [`https://${new URL(migSite).host}`] });
 
     // 2. Dual-RPID options: default is native (localhost), mode:"legacy" uses PASSKEY_HOME.
     const adminNativeOpts = await (await migPost("/_fabric/admin/sign-in/options", {})).json();
@@ -1190,6 +1167,6 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
     const adminHtml4 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
     assert.ok(!adminHtml4.includes("Remove owner"), "last owner has no Remove owner button");
   } finally {
-    process.kill(-proc.pid);
+    stop();
   }
 });

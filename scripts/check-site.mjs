@@ -2,9 +2,18 @@
 // Deterministic read-only validator for any live Fabric site.
 // Usage: node scripts/check-site.mjs https://example.com/ [--json] [--strict] [--all-files]
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { isMain, SECRET_PATH_RE } from "./shared.mjs";
 
-const SECRET_PATH_RE = /(^|\/)(\.env(\.(?!example$|sample$|template$).*)?|\.dev\.vars(\.(?!example$|sample$|template$).*)?|\.npmrc|id_rsa(\..*)?)$|\.(pem|key)$/i;
+// checkSite() for a command line: what went wrong in words, and not as a stack.
+export async function checkOrStop(target, options) {
+  const site = URL.parse(target);
+  const stop = (words) => { console.error(words); process.exit(1); };
+  if (!site || !/^https?:$/.test(site.protocol)) stop(`${target} isn't an address. It needs its https://, like https://example.com/`);
+  try { return await checkSite(site.href, options); } catch (error) {
+    if (process.env.DEBUG) throw error;
+    stop(`${site.href} can't be checked: ${error.name === "TimeoutError" ? "it didn't answer in 20 seconds" : error.cause?.code ?? error.cause?.message ?? error.message}`);
+  }
+}
 
 export async function checkSite(urlString, options = {}) {
   const strict = Boolean(options.strict);
@@ -154,12 +163,11 @@ export const formatReport = (report) => {
   return lines.join("\n");
 };
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
-if (isMain) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith("--")));
   const positional = args.filter((a) => !a.startsWith("--"));
-  const report = await checkSite(positional[0] ?? "http://localhost:8787/", {
+  const report = await checkOrStop(positional[0] ?? "http://localhost:8787/", {
     strict: flags.has("--strict"),
     allFiles: flags.has("--all-files"),
   });

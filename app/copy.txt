@@ -65,7 +65,7 @@ mintClaimBtn?.addEventListener("click", async () => {
       headers: { "content-type": "application/json" },
       body: "{}",
     });
-    const out = await res.json();
+    const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
     activeClaim = { claimCode: out.claimCode, accountId: out.accountId, accountName: out.accountName };
     fill();
@@ -92,6 +92,7 @@ const setVoiceUI = (active, statusText = "") => {
   voiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
   voiceBtn?.classList.toggle("listening", active);
   wantWrap?.classList.toggle("listening", active);
+  voiceBtn?.setAttribute("aria-label", active ? "Stop dictating" : "Speak what you want to make");
   if (voiceLabel) voiceLabel.textContent = active ? "Stop" : "Speak";
   if (voiceStatus) voiceStatus.textContent = statusText;
 };
@@ -201,7 +202,11 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   words.select();
   // This page is sandboxed, and not every browser lets it use the clipboard. The words are selected then, to copy by hand.
-  const copied = await navigator.clipboard.writeText(words.value).then(() => true, () => document.execCommand("copy")).catch(() => false);
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(words.value); // Some browsers have no clipboard here at all, and then this throws at once.
+    copied = true;
+  } catch { copied = document.execCommand("copy"); }
   said.textContent = copied ? "Copied. Paste it to your agent." : "Copy the selected words, and paste them to your agent.";
   markWaitingForAgent();
 });
