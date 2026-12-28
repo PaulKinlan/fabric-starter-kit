@@ -1,7 +1,10 @@
 // Writes kernel/source.ts: every file of this repository, as text. A deployed Worker can't read its repository, and a Fabric site
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { formatReport, validateApp } from "./validate-app.mjs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
 const folders = ["app", "examples", "kernel", "scripts", "skills", "tests"];
@@ -18,23 +21,63 @@ for (const path of files.filter((path) => path !== "kernel/source.ts").sort()) {
   source[path] = text;
   if (app !== "app" && path.startsWith(`${app}/`)) source[`app${path.slice(app.length)}`] = text;
 }
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+// The same hash the kernel computes over a file map (kernel/store.ts): a deploy prints it so the pinned revision and the
+// embedded app can be checked against what was reviewed.
+const revisionOf = (files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
+const REVISION_SHAPE = /^[0-9a-f]{64}$/i;
 if (process.env.FORK_URL) {
-  const res = await fetch(process.env.FORK_URL, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`FORK_URL ${process.env.FORK_URL} returned ${res.status}`);
-  const payload = await res.json();
+  // A pull record is mutable: its author can replace the code at any time. A deploy may embed it only when the build
+  // pins the exact revision the deployer reviewed, and the record still carries that revision.
+  let url;
+  try { url = new URL(process.env.FORK_URL); } catch { throw new Error(`FORK_URL ${process.env.FORK_URL} isn't a URL`); }
+  const asked = url.searchParams.get("revision"), fromEnv = process.env.FORK_REVISION;
+  if (asked && !REVISION_SHAPE.test(asked)) throw new Error(`The ?revision= on FORK_URL must be a SHA-256 revision: 64 hex characters, not ${JSON.stringify(asked)}`);
+  if (fromEnv && !REVISION_SHAPE.test(fromEnv)) throw new Error(`FORK_REVISION must be a SHA-256 revision: 64 hex characters, not ${JSON.stringify(fromEnv)}`);
+  if (asked && fromEnv && asked.toLowerCase() !== fromEnv.toLowerCase()) throw new Error(`FORK_REVISION and the ?revision= on FORK_URL disagree (${fromEnv} vs ${asked}). Pin one revision, the one you reviewed.`);
+  const res = await fetch(url, { headers: { accept: "application/json" }, redirect: "manual" }).catch((err) => { throw new Error(`FORK_URL ${url} could not be fetched: ${err.cause?.message ?? err.message}`); });
+  if (res.status === 0 || (res.status >= 300 && res.status < 400)) {
+    throw new Error(`FORK_URL answered with a redirect (status ${res.status}${res.headers.get("location") ? ` to ${res.headers.get("location")}` : ""}). A Fabric pull record answers directly, and a redirect could serve different code to different machines. Use the record's own address: <site>/_fabric/pull-requests/<id>?revision=<sha-256>`);
+  }
+  if (!res.ok) throw new Error(`FORK_URL ${url} returned ${res.status}`);
+  const payload = await res.json().catch(() => { throw new Error(`FORK_URL ${url} didn't return JSON with accept: application/json`); });
+  const revision = typeof payload?.revision === "string" && REVISION_SHAPE.test(payload.revision) ? payload.revision.toLowerCase() : null;
+  if (!revision) throw new Error("FORK_URL returned no revision to pin. A Fabric pull record answers with a SHA-256 `revision`; refusing to embed code that can't be pinned.");
+  const pinned = (asked ?? fromEnv)?.toLowerCase();
+  if (!pinned) {
+    throw new Error(`FORK_URL serves the live, mutable pull record, so a deploy must pin the revision it reviewed. The record is now at revision ${revision}. If you have reviewed exactly that revision, deploy with FORK_URL="${url.origin}${url.pathname}?revision=${revision}" (or set FORK_REVISION=${revision}). If you reviewed another revision, the fork has moved on: read the record again, review what is there now, then pin that.`);
+  }
+  if (revision !== pinned) {
+    throw new Error(`The fork changed since it was pinned: FORK_REVISION/${asked ? "?revision=" : ""} is ${pinned}, the record is now ${revision}. The reviewed code isn't what would be embedded. Re-read ${url.origin}${url.pathname}, review it, then pin its current revision.`);
+  }
   const forkApp = payload?.app;
   if (!forkApp || typeof forkApp !== "object" || Array.isArray(forkApp) || !Object.keys(forkApp).some((k) => k === "app/index.js")) {
     throw new Error("FORK_URL did not return a valid Fabric fork JSON with app/index.js");
   }
-  for (const key of Object.keys(source)) if (key.startsWith("app/")) delete source[key];
   for (const [key, val] of Object.entries(forkApp)) {
     if (!key.startsWith("app/") || key.includes("..") || key.includes("\\") || typeof val !== "string") {
       throw new Error(`Invalid fork app entry: ${key}`);
     }
-    source[key] = val;
   }
+  // The embedded app runs on the deployed site, so it is held to the same rules as one in this repository, before anything is written.
+  // validate-app checks an app folder itself, so the app/ prefix comes off.
+  const scratch = mkdtempSync(join(tmpdir(), "fabric-fork-app-"));
+  try {
+    for (const [key, val] of Object.entries(forkApp)) {
+      const rel = key.slice("app/".length);
+      mkdirSync(dirname(join(scratch, rel)), { recursive: true });
+      writeFileSync(join(scratch, rel), val);
+    }
+    const report = await validateApp({ appDir: scratch, repo: false });
+    if (!report.ok) throw new Error(`The fork's app/ doesn't hold to the rules for app/ (scripts/validate-app.mjs):\n${formatReport(report).split("\n").filter((line) => line.startsWith("FAIL")).join("\n")}`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  for (const key of Object.keys(source)) if (key.startsWith("app/")) delete source[key];
+  for (const [key, val] of Object.entries(forkApp)) source[key] = val;
+  console.log(`Fork pinned at revision ${revision}`);
+  console.log(`Embedded app SHA-256 (app/ files, kernel hash form): ${revisionOf(forkApp)}`);
 }
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const starterEntries = readdirSync("app", { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => `${entry.parentPath}/${entry.name}`)
