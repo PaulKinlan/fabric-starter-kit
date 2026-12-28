@@ -32,6 +32,15 @@ test("nothing that is published runs or copies the default branch", () => {
   assert.ok(found >= 6);
 });
 
+test("the published docs carry no merge conflict markers", () => {
+  // A marker that survives a merge renders as garbage in the README, and the site publishes it as its source.
+  for (const path of ["README.md", "AGENTS.md", "skills/fabric/SKILL.md"]) {
+    for (const [number, line] of readFileSync(new URL(`../${path}`, import.meta.url), "utf8").split("\n").entries()) {
+      assert.doesNotMatch(line, /^(?:<{7} |={7}$|>{7} )/, `${path}:${number + 1}`);
+    }
+  }
+});
+
 test("the skill's front matter is YAML that an installer can read", () => {
   // One line of plain text with ": " in it is broken YAML, and an installer then skips the whole skill.
   const [, head] = readFileSync(new URL("../skills/fabric/SKILL.md", import.meta.url), "utf8").split("---\n");

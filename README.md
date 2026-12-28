@@ -116,6 +116,5 @@ RESOURCE_LIMIT_SITE=https://your-disposable-worker.example RESOURCE_LIMIT_SETUP_
 ```
 
 This test approves a hosted fork, publishes a guarded loop to the live app, checks that each loop is terminated while the owner page answers, and undoes the live publish in `finally`. Never run it against a production site. An aborted client request does **not** count as evidence that the CPU limit worked.
->>>>>>> origin/main
 
 GitHub Actions runs `npm ci`, `npm run check` and `npm test` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).
