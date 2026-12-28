@@ -159,6 +159,19 @@ try {
       openFullscreen.hidden = false;
     }
     visiting(change.note.trim().split("\n")[0].slice(0, 120));
+  } else if (hash.has("version")) {
+    const number = hash.get("version") ?? "";
+    if (!/^\d{1,9}$/.test(number)) throw new Error("That version link is invalid");
+    const version = await fetch(`/_fabric/versions/${number}`, { headers: { accept: "application/json" } }).then(json);
+    files = version.app;
+    // Sending it offers the old code as a change to the live version, so the note says what it is.
+    note.value = `Bring back version ${version.id}`;
+    if (viewCode) {
+      viewCode.href = `/_fabric/versions/${version.id}`;
+      viewCode.hidden = false;
+    }
+    visiting(`Version ${version.id}`);
+    about.textContent = "The app as it was then, inside your browser, with today's public data. What you put in is gone when you reload. To bring it back, open the code and send it as a pull request.";
   } else if (hash.has("fork")) {
     for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
     setGit(location.origin, "Clone the base app with Git (save as a fork to get a fork Git URL)");

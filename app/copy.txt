@@ -144,7 +144,7 @@ if (voiceBtn && SpeechRec) {
       if (!voicePopup) {
         return setVoiceUI(false, "Pop-up blocked. Allow pop-ups to dictate, or open Your account.");
       }
-      setVoiceUI(true, "Starting microphone in voice window…");
+      setVoiceUI(true, "Press Start microphone in the voice window…");
       voiceClosePoll = setInterval(() => {
         if (!voicePopup || voicePopup.closed) {
           clearInterval(voiceClosePoll);

@@ -1,6 +1,6 @@
 // The kernel's own pages. They hold no script but the files in kernel/browser/, and all that others wrote is escaped.
 import { METRICS, type Health, type ProblemGroup } from "./reports.ts";
-import type { AccountPasskeyInfo, ForkInboxThread, Message, Pull, Version, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
+import type { AccountPasskeyInfo, ForkInboxThread, Message, Pull, Version, VersionDetail, VisitorAgentClaim, VisitorAgentInfo } from "./store.ts";
 import type { OwnerPasskeyInfo, Who } from "./sign-in.ts";
 
 export const PROTOCOL = "https://fabric.stevekrouse.com/protocol";
@@ -15,6 +15,7 @@ export function page(title: string, body: string, options: { status?: number; sc
   headers.set("cache-control", "no-store");
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "same-origin"); // Not no-referrer: forms would then say that they come from nowhere.
+  headers.set("cross-origin-opener-policy", "same-origin-allow-popups"); // A page of the app that opens this one gets no hold of it.
   headers.set("content-security-policy", `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${options.connect ? ` ${options.connect}` : ""}; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`);
   return new Response(`<!doctype html>
 <html lang="en">
@@ -57,7 +58,7 @@ export const changesPage = (pulls: Pull[], versions: Version[]) => page("Changes
 <ul class="list">${pulls.map((pull) => `<li><a href="/_fabric/changes/${escape(pull.id)}">#${escape(shortId(pull.id))} ${title(pull.note)}</a> <span>${escape(pull.by)}${pull.verified ? " (verified)" : ""}, ${state(pull)}${pull.running ? ", running" : ""}</span></li>`).join("") || "<li>Nobody has offered a change yet.</li>"}</ul>
 <h2>Versions</h2>
 <p>This app keeps its own history. To take all of it with you: <code>git clone</code> this site's address.</p>
-<ul class="list">${versions.map((version) => `<li>${version.id}. ${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
+<ul class="list">${versions.map((version) => `<li><a href="/_fabric/versions/${version.id}">${version.id}. ${escape(version.note)}</a> <span>${escape(version.by)}, ${when(version.at)}</span></li>`).join("")}</ul>`);
 
 export const forksPage = (forks: Pull[]) => page("Forks", `<h1>Apps made from this one</h1>
 <p>Open any fork fullscreen or fork &amp; edit its code in your browser, or run <code>git clone</code> to copy a fork or this whole site to your own server. See <a href="/_fabric/try">Try a change</a> or <a href="/_fabric/fork">Fork / Deploy</a>. Strangers made these, so don't type anything private there.</p>
@@ -81,6 +82,11 @@ ${pull.words ? "" : `<p class="actions"><a class="button main" href="/_fabric/ru
 <p>Fabric discovery: <a href="/_fabric/forks/${escape(pull.id)}/_fabric">/_fabric/forks/${escape(pull.id)}/_fabric</a> · Message this fork's owner: <code>POST ${escape(origin)}/_fabric/forks/${escape(pull.id)}/_fabric/inbox</code></p>
 ${pull.deployOnly.length ? "<p>Part of this is outside <code>app/</code>, so it only takes effect with a deploy.</p>" : ""}`}
 ${diffs(pull.diff)}`);
+
+export const versionPage = (version: VersionDetail, live: number) => page(`Version ${version.id}`, `<h1>Version ${version.id}</h1>
+<p>${escape(version.note)}. By ${escape(version.by)}, ${when(version.at)}.${version.id === live ? " This is the live version." : ""}</p>
+<p class="actions"><a class="button main" href="/_fabric/try#version=${version.id}">Run it in your browser</a>${version.id > 1 ? ` <a class="button quiet" href="/_fabric/versions/${version.id - 1}">Version ${version.id - 1}</a>` : ""}${version.id < live ? ` <a class="button quiet" href="/_fabric/versions/${version.id + 1}">Version ${version.id + 1}</a>` : ""} <a class="button quiet" href="/_fabric/changes">All versions</a></p>
+${version.id === 1 ? "<p>This is where the history starts.</p>" : `<h2>What it changed</h2>${diffs(version.diff) || "<p>No files.</p>"}`}`);
 
 export const reportsPage = (on: boolean, asked: boolean, off: boolean) => page("What pages report", `<h1>What pages report</h1>
 ${on ? `<p>Pages on this site, and forks that run on it, tell the owner when something goes wrong and how fast they were.</p>
@@ -173,7 +179,7 @@ ${messages.map((message) => `<div class="words ${message.by === "sender" ? "" : 
 ${section("pulls", "Pull requests", pulls.map(review).join("") || `<p class="none">None yet. Changes that others offer wait here for you.</p>`)}
 ${section("health", "Health", healthSection(health), `The last 30 days. Speeds are what three out of four visits beat. <a href="/_fabric/reports">What pages report</a>`)}
 ${section("forks", "Forks", forks.map(review).join("") || `<p class="none">None yet.</p>`, "Apps that others made from this one. They run in their visitors' browsers, and not on this server unless you say so. Merging one puts it in place of the live app.")}
-${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b>${version.id}</b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
+${section("versions", "Versions", `<ol class="list history">${versions.map((version, i) => `<li><form method="post" action="/_fabric/admin/undo"><b><a href="/_fabric/versions/${version.id}">${version.id}</a></b> <div>${escape(version.note)} <span>${escape(version.by)}, ${when(version.at)}</span></div> ${i < versions.length - 1 && version.by !== "deploy" ? button("id", String(version.id), "Undo", "quiet") : ""}</form></li>`).join("")}</ol>`)}
 ${section("people", "People", accounts.length ? `<details${accounts.length <= 20 ? " open" : ""}><summary>Accounts (${accounts.length})</summary><ul class="list">${accounts.map((account) => {
   const isAcctOwner = ownerSet.has(account.id);
   const actions = isAcctOwner
@@ -307,7 +313,7 @@ export const voicePage = (host: string) => {
 <main>
 <h1>Voice input</h1>
 <p class="voice-sub">Dictating into <strong>${escape(host)}</strong>. Your words stream back in real time.</p>
-<p class="voice-state"><span id="voice-dot" class="live-dot voice-dot" aria-hidden="true"></span><span id="voice-live-status" role="status">Starting microphone…</span></p>
+<p class="voice-state"><span id="voice-dot" class="live-dot voice-dot" aria-hidden="true"></span><span id="voice-live-status" role="status">Press Start microphone.</span></p>
 <div class="voice-transcript" aria-live="polite"><span id="voice-final"></span><span id="voice-interim" class="voice-interim"></span></div>
 <div class="actions">
 <button type="button" id="voice-toggle" class="main">Start microphone</button>

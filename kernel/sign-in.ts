@@ -20,7 +20,6 @@ interface AgentKey { id: string; name: string; hash: string; at: number }
 
 const COOKIE = "fabric_session", WEEK = 7 * 86_400_000, MINUTES = 5 * 60_000;
 const get = async <T>(store: Store, key: string) => JSON.parse((await store.getSetting(key)) ?? "null") as T | null;
-const take = async <T>(store: Store, key: string) => JSON.parse((await store.takeSetting(key)) ?? "null") as T | null;
 const put = (store: Store, key: string, value: unknown) => store.putSetting(key, JSON.stringify(value));
 
 const cookieOf = (request: Request) => request.headers.get("cookie")?.split(/;\s*/).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
@@ -153,16 +152,19 @@ export async function signOut(request: Request, store: Store): Promise<string> {
 // POST /_fabric/admin/sign-in/<step>, all JSON. The caller has checked that they come from this site.
 export async function signInStep(step: string, request: Request, env: Env, store: Store): Promise<Response> {
   if (signInMode(env) !== "passkey") throw new Refused(404, "This site signs in with Cloudflare Access");
-  if (!(await store.tryLimit("sign-in", senderOf(request.headers.get("cf-connecting-ip")), 40, 1000))) throw new Refused(429, "Too many tries. Wait a day");
+  // Someone could guess a setup code, so everyone together gets a limit for that. Nobody can guess a passkey's signature, and a limit for
+  // everyone would let a stranger use it up and lock the owner out.
+  const guessable = step === "new-options" || step === "new";
+  if (!(await store.tryLimit(guessable ? "set-up" : "sign-in", senderOf(request.headers.get("cf-connecting-ip")), 40, guessable ? 1000 : Infinity))) throw new Refused(429, "Too many tries. Wait a day");
   const url = new URL(request.url), at = passkeysFor(url, env);
   const raw = await readBody(request, 20_000), body = (raw.trim() ? JSON.parse(raw) : {}) as Record<string, any>;
   const remember = async (value: object) => {
     const id = random();
-    await put(store, `challenge:${id}`, { ...value, until: Date.now() + MINUTES });
+    await store.putChallenge(`owner:${id}`, JSON.stringify({ ...value, until: Date.now() + MINUTES }), Date.now() + MINUTES);
     return id;
   };
   const recall = async <T>(id: unknown) => {
-    const kept = await take<T & { until: number }>(store, `challenge:${String(id)}`);
+    const kept = JSON.parse((await store.takeChallenge(`owner:${String(id)}`)) ?? "null") as (T & { until: number }) | null;
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     return kept;
   };
@@ -265,11 +267,11 @@ export async function ownerPasskeyStep(step: string, request: Request, env: Env,
       authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
     });
     const id = random();
-    await put(store, `owner-pk-challenge:${id}`, { challenge: options.challenge, rpID: at.rpID, label, userId: targetUser.id, until: Date.now() + MINUTES });
+    await store.putChallenge(`owner-passkey:${id}`, JSON.stringify({ challenge: options.challenge, rpID: at.rpID, label, userId: targetUser.id, until: Date.now() + MINUTES }), Date.now() + MINUTES);
     return json({ options, id });
   }
   if (step === "new") {
-    const kept = await take<{ challenge: string; rpID: string; label: string; userId?: string; until: number }>(store, `owner-pk-challenge:${String(body.id)}`);
+    const kept = JSON.parse((await store.takeChallenge(`owner-passkey:${String(body.id)}`)) ?? "null") as { challenge: string; rpID: string; label: string; userId?: string; until: number } | null;
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     if (kept.userId && kept.userId !== targetUser.id) throw new Refused(403, "That challenge belongs to another account");
     const { verified, registrationInfo } = await verifyRegistrationResponse({
