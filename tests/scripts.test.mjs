@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,7 +113,7 @@ test("the checks run from a folder with a space and through a link, and say what
 });
 
 test("each test file is in one of the two test commands", () => {
-  const inside = (name) => packageJson.scripts[name].match(/tests\/\S+\.test\.mjs/g);
+  const inside = (name) => packageJson.scripts[name].match(/tests\/\S+\.test\.mjs/g).flatMap((path) => path.includes("*") ? globSync(path) : [path]);
   const fast = inside("test:fast"), site = inside("test:site"), all = readdirSync("tests").filter((name) => name.endsWith(".test.mjs")).map((name) => `tests/${name}`);
   // typecheck.test.mjs runs what test:fast starts with, so only the whole run has it.
   assert.deepEqual([...fast, ...site, "tests/typecheck.test.mjs"].sort(), all.sort());
