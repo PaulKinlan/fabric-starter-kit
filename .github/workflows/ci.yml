@@ -36,6 +36,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+      - run: node --test .github/tests/ci.test.mjs # This workflow and dependabot.yml, as text. Needs nothing installed.
       - run: npm ci
       - run: npm run typecheck # Makes the types and the source bundle it needs, so it passes on a clean checkout.
       - run: npm run validate

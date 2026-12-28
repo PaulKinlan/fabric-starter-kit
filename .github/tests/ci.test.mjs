@@ -1,16 +1,18 @@
 // The GitHub config, read as text: a workflow only shows that it is broken when a push goes red.
+// It lives here, and not in tests/, because the site publishes tests/ with its source and not .github/,
+// so a test that reads .github/ would fail for everyone who clones a site. ci.yml runs this file by name.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
+const root = new URL("../../", import.meta.url);
 // Nothing is read until a test asks, so a missing file fails that test, and not the whole file.
 const read = (path) => {
-  try { return readFileSync(new URL(`../${path}`, import.meta.url), "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; }
+  try { return readFileSync(new URL(path, root), "utf8"); } catch (error) { if (error.code === "ENOENT") return ""; throw error; }
 };
 const workflows = () => {
-  const folder = new URL("../.github/workflows/", import.meta.url);
   let names = [];
-  try { names = readdirSync(folder); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  try { names = readdirSync(new URL(".github/workflows/", root)); } catch (error) { if (error.code !== "ENOENT") throw error; }
   return names.filter((name) => /\.ya?ml$/.test(name)).map((name) => [name, read(`.github/workflows/${name}`)]);
 };
 const dependabot = () => read(".github/dependabot.yml");
