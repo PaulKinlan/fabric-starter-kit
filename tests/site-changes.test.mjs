@@ -74,7 +74,11 @@ test("a merge keeps both sides, and refuses the same lines", async () => {
 });
 
 test("broken code and changes to the kernel don't go live", async () => {
+  const previous = await live(), old = await currentHeading();
+  const valid = await offer(heading(old, `<h1>Valid base ${previous + 1}</h1>`), "A valid base", previous);
+  assert.equal((await owner("pull", { id: valid.id, action: "merge", revision: (await pull(valid.id)).revision })).status, 303);
   const base = await live();
+  assert.equal(base, previous + 1);
   const publish = (changes) => post("/_fabric/admin/publish", { base, note: "x", changes }, { cookie, origin: site });
   assert.equal((await publish([{ path: "app/index.js", new: "export default {" }])).status, 422);
   assert.equal((await publish([{ path: "app/index.js", new: "export default { fetch() { throw new Error('no') } }" }])).status, 422);

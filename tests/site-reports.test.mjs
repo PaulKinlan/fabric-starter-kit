@@ -34,6 +34,7 @@ test("every page says where to report, and a visitor can say no", async () => {
 });
 
 test("reports become groups that the owner and their agents see", async () => {
+  assert.equal((await get("/")).status, 200, "this test makes its own server timing sample");
   const version = await live(), at = `app/${version}`, error = (n) => ({ type: "error", url: `${site}/bed?name=Sam`, body: { message: `Row ${n} of <b>sam@example.com</b>`, stack: `Error\n at f (${site}/page.js?k=1:3:${n})` } });
   assert.equal((await beacon(at, [error(1), { type: "speed", body: { LCP: 1200, CLS: 0.02 } }])).status, 204);
   assert.equal((await beacon(at, [error(2)])).status, 204);
