@@ -4,10 +4,11 @@ import { accountStep, cookieTicket, humanClaimCode, parseScopes, passkeysFor, re
 import { decodePath, frameSideband, isUuid, parsePktLines, pktLine, readBody, readBytes, Refused, sameTag, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
 import { accountPage, adminPage, changePage, changesPage, escape, feedPage, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, versionPage, voicePage } from "./pages.ts";
-import { addAgent, adoptOwnerAccount, isOwnerAccount, listAgents, listOwnerAccountIds, listOwnerPasskeys, ownerPasskeyStep, removeAgent, removeOwnerAccount, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
+import { addAgent, listAgents, listOwnerPasskeys, ownerPasskeyStep, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
-import type { Env, Kernel, Outcome, User } from "./store.ts";
+import type { Kernel } from "./store.ts";
+import type { Env, Outcome, User } from "./types.ts";
 export { Kernel } from "./store.ts";
 
 type Store = DurableObjectStub<Kernel>;
@@ -29,7 +30,8 @@ export default {
       if (url.pathname === "/git-upload-pack" && request.method === "POST") return await gitUploadPack(request, store);
       if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: { ...open, "cache-control": "public, max-age=300" } }); }
       const live = await runApp(request, env, url, store);
-      if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
+      // An app that answers every address with its page would hide this. One that has a text of its own keeps it.
+      if (url.pathname === "/llms.txt" && !(live.ok && /^text\/(plain|markdown)/.test(live.headers.get("content-type") ?? ""))) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
       if ((url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg") && live.status === 404) return Response.redirect(`${url.origin}/_fabric/browser/favicon.svg`, 302);
       return live;
     } catch (error) {
@@ -53,13 +55,13 @@ function forApp(request: Request, path: string): Request {
 }
 
 // `base` is where this copy of the app starts, for the addresses in its pages. `reports` is where its pages send what goes wrong, if they do.
-function fromApp(response: Response, { base, csp, banner = "", ticket = "", reports }: { base: string; csp: string | null; banner?: string; ticket?: string; reports: string | null }): Response {
+function fromApp(response: Response, { base, csp, banner = "", ticket = "", reports, fabric = "/_fabric" }: { base: string; fabric?: string; csp: string | null; banner?: string; ticket?: string; reports: string | null }): Response {
   const headers = new Headers(response.headers);
   for (const name of [...headers.keys()]) if (/^(set-cookie|clear-site-data|service-worker-allowed|strict-transport-security|content-security-policy|content-security-policy-report-only|access-control-.*|link|refresh|report-to|reporting-endpoints|nel|document-policy.*|www-authenticate|proxy-authenticate|alt-svc|set-login|(secure|sec)-session-.*)$/.test(name)) headers.delete(name);
   if (csp) headers.set("content-security-policy", csp);
   headers.set("x-content-type-options", "nosniff");
   headers.set("access-control-allow-origin", "*"); // A sandboxed page has an origin of its own, so its fetch() calls need this.
-  headers.set("link", '</_fabric>; rel="fabric"');
+  headers.set("link", `<${fabric}>; rel="fabric"`);
   if (ticket) headers.set("cache-control", "private, no-store"); // The page is for one person.
   const made = new Response(response.body, { status: response.status, headers });
   if (!/html/.test(headers.get("content-type") ?? "")) return made;
@@ -69,7 +71,7 @@ function fromApp(response: Response, { base, csp, banner = "", ticket = "", repo
     if (base === "/") { const { origin } = new URL(reports); made.headers.set("content-security-policy-report-only", `default-src ${origin} ${asSocket(origin)} 'unsafe-inline' 'unsafe-eval' data: blob:${cspReports(reports)}`); }
   }
   return new HTMLRewriter()
-    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="/_fabric">${reports ? reportScript(reports) : ""}${listenScript}${ticket && withTicket(ticket)}`, { html: true }); } })
+    .on("head", { element(head) { head.prepend(`<base href="${base}"><link rel="fabric" href="${fabric}">${reports ? reportScript(reports) : ""}${listenScript}${ticket && withTicket(ticket)}`, { html: true }); } })
     // A sandboxed page is of another origin than its own scripts, and then a browser says "Script error." and no more, unless it asks this way.
     .on("script[src]", { element(script) { if (reports && !script.hasAttribute("crossorigin") && !/^\s*([a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(script.getAttribute("src") ?? "")) script.setAttribute("crossorigin", "anonymous"); } })
     // Only in forms that this site answers. One that goes elsewhere would give the ticket away.
@@ -121,7 +123,7 @@ async function runFork(request: Request, env: Env, url: URL, store: Store, id: s
   // A fork reaches its own addresses and nothing else, on this site or any other.
   const own = `${url.origin}${base}`, reports = reportsTo(request, env, url, `fork-${id}`, 0);
   const csp = `sandbox allow-scripts allow-forms; default-src ${own} 'unsafe-inline' data: blob:; form-action ${own}; base-uri ${own}; frame-ancestors 'self'; connect-src ${own} ${asSocket(own)}${reports ? ` ${reports}` : ""} data: blob:${reports ? cspReports(reports) : ""}`;
-  return fromApp(response, { base, csp, reports, banner: `<p style="margin:0;padding:8px 16px;background:#ffd84d;color:#1a1a1a;font:16px/1.4 system-ui">This is fork ${escape(id.slice(0, 8))} of <b>${escape(url.host)}</b>, by someone else. Don't type anything private here.</p>` });
+  return fromApp(response, { base, fabric: `${base}_fabric`, csp, reports, banner: `<p style="margin:0;padding:8px 16px;background:#ffd84d;color:#1a1a1a;font:16px/1.4 system-ui">This is fork ${escape(id.slice(0, 8))} of <b>${escape(url.host)}</b>, by someone else. Don't type anything private here.</p>` });
 }
 
 // --- /_fabric ---
@@ -134,7 +136,7 @@ Protocol: ${PROTOCOL}
 
 If someone sent you here to build something, do this:
 
-1. Read ${at}/source/live/AGENTS.md (site rules) and optionally ${at}/source/live/skills/fabric/SKILL.md (installable skill: npx skills add PaulKinlan/fabric-starter-kit). "Rules for \`app/\`" says what an app here can use. ${at}/source/live/examples/garden/index.js is a small one.
+1. Read ${at}/source/live/AGENTS.md (site rules) and optionally ${at}/source/live/skills/fabric/SKILL.md (installable skill: npx skills add PaulKinlan/fabric-starter-kit@86fea15cf62d67838809d252408d5ee5efdd37ec). "Rules for \`app/\`" says what an app here can use. ${at}/source/live/examples/garden/index.js is a small one.
 2. Write the whole app as files in app/, starting with app/index.js. Take away the files in app/ that yours doesn't use.
 3. POST it to ${at}/forks as JSON: {"note": "what this is, in one line", "base": ${id}, "changes": [{"path": "app/index.js", "new": "the whole file"}, {"path": "app/copy.txt", "new": null}]}. Everyone can read what you send, so put nothing private or secret in it.
 4. Give the person \`url\` from the answer. It runs the app at once, in the browser of whoever opens it. What people put into it there is gone when they reload.
@@ -192,38 +194,39 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       }
       const parts = sub.replace(/^\/inbox\/?/, "").split("/").filter(Boolean);
       const convId = parts[0], action = parts[1];
-      const noStoreOpen = { ...open, "cache-control": "no-store" };
+      // For whoever made this fork, and nobody else. So other sites may not read it, but they may read that it needs a sign-in.
+      const signedIn = { "x-content-type-options": "nosniff", "cache-control": "no-store" }, noStoreOpen = { ...open, "cache-control": "no-store" };
       if (get && !convId) {
         const bearerAgent = await resolveVisitorAgent(request, store);
         if (bearerAgent) {
-          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: noStoreOpen });
-          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: noStoreOpen });
+          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: signedIn });
+          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: signedIn });
           await store.noteVisitorAgentActivity(bearerAgent.agentId, "Read fork inbox");
-          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: noStoreOpen });
+          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: signedIn });
         }
         const known = request.headers.get("origin") !== "null" ? await userOf(request, store) : null;
         if (known && pull.accountId && known.user.id === pull.accountId) {
-          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: noStoreOpen });
+          return Response.json({ forkId: pull.id, threads: await store.forkInbox(pull.accountId, pull.id) }, { headers: signedIn });
         }
         if (pull.accountId === null && (await whoIs(request, env, store))) {
           const threads = (await store.inbox()).filter((t) => t.messages[0]?.fork_id === pull.id).map((t) => ({ ...t, forkId: pull.id, forkNote: pull.note }));
-          return Response.json({ forkId: pull.id, threads }, { headers: noStoreOpen });
+          return Response.json({ forkId: pull.id, threads }, { headers: signedIn });
         }
-        if (known) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: noStoreOpen });
+        if (known) return Response.json({ error: "Only this fork's owner can list its inbox threads" }, { status: 403, headers: signedIn });
         return Response.json({ error: "Authenticate as this fork's owner (or paired agent with inbox scope) to list inbox threads. To send a message, POST plain text here." }, { status: 401, headers: noStoreOpen });
       }
       if (method === "POST" && convId && action === "reply") {
         const bearerAgent = await resolveVisitorAgent(request, store);
         let replyAccountId: string | null = null, replyBy = "";
         if (bearerAgent) {
-          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: noStoreOpen });
-          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: noStoreOpen });
+          if (!bearerAgent.scopes.includes("inbox")) return Response.json({ error: 'This agent token lacks the "inbox" scope' }, { status: 403, headers: signedIn });
+          if (!pull.accountId || bearerAgent.accountId !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: signedIn });
           replyAccountId = bearerAgent.accountId;
           replyBy = `${bearerAgent.accountName} (via ${bearerAgent.agentName})`;
         } else if (request.headers.get("origin") === url.origin) {
           const known = await userOf(request, store);
           if (known) {
-            if (!pull.accountId || known.user.id !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: noStoreOpen });
+            if (!pull.accountId || known.user.id !== pull.accountId) return Response.json({ error: "Only this fork's owner can reply to its inbox" }, { status: 403, headers: signedIn });
             replyAccountId = known.user.id;
             replyBy = known.user.name;
           } else if (pull.accountId === null) {
@@ -246,7 +249,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
           ? await store.replyForkInbox(replyAccountId, convId, replyText, replyBy, pull.id)
           : await store.reply(convId, replyText, replyBy);
         if (out.status < 400 && bearerAgent) await store.noteVisitorAgentActivity(bearerAgent.agentId, "Replied to a fork inbox");
-        return new Response(`${out.body}\n`, { status: out.status, headers: { ...noStoreOpen, "content-type": "application/json" } });
+        return new Response(`${out.body}\n`, { status: out.status, headers: { ...signedIn, "content-type": "application/json" } });
       }
       if (method === "POST" && !action) {
         const bearerAgent = await resolveVisitorAgent(request, store);
@@ -278,7 +281,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       const text = `This is fork ${pull.id} (${pull.note.trim().split("\n")[0].slice(0, 120) || "Untitled"}) of ${url.origin}/.\n\nProtocol: ${PROTOCOL}\n\nRun fullscreen: ${url.origin}/_fabric/run/${pull.id}\nEdit/fork in browser: ${url.origin}/_fabric/try#change=${pull.id}\nSource manifest (SHA-256): ${url.origin}/_fabric/forks/${pull.id}/_fabric/source\nRead a file: ${url.origin}/_fabric/forks/${pull.id}/_fabric/source/<path>\nInbox (message this fork's owner): POST plain text to ${url.origin}/_fabric/forks/${pull.id}/_fabric/inbox (returns 202 + \`Location\`; if you have no webhook or email, poll GET \`Location\` with \`If-None-Match\` / \`ETag\` — 304 unchanged, 202 waiting, 200 answered. Fork owners read/reply at /_fabric/account#fork-inbox or via /_fabric/mcp)\nClone with Git: git clone ${url.origin}/_fabric/git/forks/${pull.id} my-app\nDeploy as your own Fabric site: FORK_URL=${url.origin}/_fabric/pull-requests/${pull.id}${pull.revision ? `?revision=${pull.revision}` : ""} (pin the revision you reviewed — the build refuses to embed the record if it has changed; or clone the Git URL above and run npm install && npx wrangler deploy)\n`;
       const vary = { ...open, vary: "accept" };
       return wants(request, "json") ? Response.json({
-        app: `${url.origin}/_fabric/run/${pull.id}`,
+        app: `${url.origin}/_fabric/run/${pull.id}/`,
         version: String(pull.base),
         revision: pull.revision,
         protocol: PROTOCOL,
@@ -724,7 +727,7 @@ async function account(request: Request, env: Env, url: URL, store: Store, step:
   const forkInbox = known ? await store.forkInbox(known.user.id) : [];
   let legacyRpID: string | null = null;
   try { legacyRpID = passkeysFor(url, env).legacyRpID; } catch {}
-  const isOwner = known ? await isOwnerAccount(store, known.user.id) : false;
+  const isOwner = known ? await store.isOwner(known.user.id) : false;
   return accountPage(url.hostname, known && { ...known.user, passkeys: await store.passkeyListOf(known.user.id) }, { pendingClaim, agents: pairedAgents, forkInbox, legacyRpID, isOwner });
 }
 
@@ -747,7 +750,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
     if (action) return missing();
     const [pulls, forks] = await Promise.all([store.reviews("pull"), store.reviews("fork")]);
     const ownerPasskeys = access ? [] : await listOwnerPasskeys(store, who.userId);
-    const ownerAccountIds = access ? [] : await listOwnerAccountIds(store);
+    const ownerAccountIds = access ? [] : await store.ownerIds();
     const legacyAccountCount = legacyRpID ? await store.legacyPasskeyAccountCount(url.hostname.toLowerCase()) : 0;
     return adminPage({ who, access, host: url.hostname, legacyRpID, ownerPasskeys, ownerAccountIds, legacyAccountCount, done: url.searchParams.get("done") ?? "", pulls, forks, versions: await store.versions(), inbox: await store.inbox(), agents: access ? [] : await listAgents(store), health: await store.health(), accounts: await store.accounts(), people: await store.accountCount(), hooks: await store.hooks(), hasFeed: await store.hasFeed() });
   }
@@ -779,12 +782,12 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
     }
     case "feed-remove": await store.setFeed(null); return back("The feed is off");
     case "problem-clear": return after(await store.clearProblem(field("key")), "Cleared. It comes back if it happens again");
-    case "owner-add": return after(await adoptOwnerAccount(store, field("id")), "Adopted that account as an owner");
-    case "owner-remove": return after(await removeOwnerAccount(store, field("id")), "Removed owner access from that account");
+    case "owner-add": return after(await store.adoptOwner(field("id")), "Adopted that account as an owner");
+    case "owner-remove": return after(await store.removeOwner(field("id")), "Removed owner access from that account");
     case "account-remove":
-      if (await isOwnerAccount(store, field("id"))) return after({ status: 409, body: JSON.stringify({ error: "Remove owner access from that account before deleting it" }) }, "");
+      if (await store.isOwner(field("id"))) return after({ status: 409, body: JSON.stringify({ error: "Remove owner access from that account before deleting it" }) }, "");
       return after(await store.deleteAccount(field("id")), "That account and its data are gone");
-    case "agent-remove": await removeAgent(store, field("id")); return back("That key no longer works");
+    case "agent-remove": await store.removeAgentKey(field("id")); return back("That key no longer works");
     case "sign-out": return back("", { "set-cookie": await signOut(request, store) });
     default: return missing();
   }

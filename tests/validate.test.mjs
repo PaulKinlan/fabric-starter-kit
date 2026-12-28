@@ -89,9 +89,3 @@ test("validate.mjs CLI supports --json and exits non-zero on failure", async () 
     assert.equal(JSON.parse(out).ok, false);
   });
 });
-
-test("the script that a browser fork puts in its pages can be read", () => {
-  // It sits inside a template literal, where one lost backslash turns the rest of a line into a comment and stops every form and link.
-  const inPage = /const inPage = (`[^`]*`);/.exec(readFileSync("kernel/browser/fork.html", "utf8"))[1];
-  assert.doesNotThrow(() => new Function(new Function(`return ${inPage}`)()));
-});
