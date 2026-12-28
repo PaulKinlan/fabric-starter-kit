@@ -456,8 +456,10 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   const again = await (await post(new URL(made.statusUrl).pathname, { note: "Still blank", changes: ownApp })).json();
   assert.equal(again.id, made.id);
   assert.equal((await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision })).status, 303);
+  const merged = Number((await (await fetch(made.statusUrl)).json()).version);
+  const undoMerged = async () => assert.equal((await owner("undo", { id: merged })).status, 303, "the test leaves the garden as it was");
   assert.ok((await get("/")).status < 400, "the app in app/ answers");
-  if (!isBlank) return;
+  if (!isBlank) { await undoMerged(); return; }
   assert.ok((await (await get("/")).text()).includes(`Read ${site}/_fabric first`));
   const frontHtml = await (await get("/")).text();
   for (const agent of ["antigravity.google/", "chatgpt.com/", "claude.ai/new", "claude.ai/code", "gemini.google.com/app", "www.perplexity.ai/search"]) assert.ok(frontHtml.includes(`href="https://${agent}"`), agent);
@@ -486,11 +488,10 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.match(kernelFavicon.headers.get("content-type"), /image\/svg\+xml/);
   assert.equal(kernelFavicon.headers.get("x-content-type-options"), "nosniff");
   assert.match(kernelFavicon.headers.get("content-security-policy"), /sandbox/);
+  await undoMerged();
 });
 
 test("anyone can make an account, and the app hears who they are", async () => {
-  const was = await live();
-  if (was > 1) await owner("undo", { id: was }); // Back to the garden when a test before merged something.
   assert.equal((await post("/_fabric/account/new-options", { name: "Eve" }, { origin: "null" })).status, 403, "the app's pages can't do this");
   assert.equal((await accountPost("new-options", { name: " \u202e " })).status, 400);
   const { options, id } = await (await accountPost("new-options", { name: "Sam <b>" })).json(), made = await accountPost("new", { id, response: samKey.created(options.challenge) });
@@ -522,10 +523,10 @@ test("anyone can make an account, and the app hears who they are", async () => {
 
 test("what someone keeps stays theirs, and comes with them", async () => {
   const me = await visitor(), account = me.cookie;
-  const shared = await (await get("/_fabric/data/live")).text();
-  assert.ok(!shared.includes(me.name) && !shared.includes("~people"));
   assert.equal((await get("/_fabric/account/data")).status, 401);
   for (let i = 0; i < 3; i++) assert.equal((await plant(account, await form(account))).status, 303);
+  const shared = await (await get("/_fabric/data/live")).text();
+  assert.ok(!shared.includes(me.name) && !shared.includes("~people"), "what they planted keeps their name out of the public data");
   const text = await (await get("/_fabric/account/data", { cookie: account })).text(), file = JSON.parse(text);
   assert.equal(file.account.name, me.name);
   assert.equal(file.shared.plants.length, 3);
