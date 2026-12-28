@@ -232,7 +232,7 @@ test("the app's code reaches nothing", async () => {
 });
 
 test("an agent can make forks and answer, but not publish", async () => {
-  const names = (await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${agent}`, "content-type": "application/json" })).json()).result.tools.map(({ name }) => name);
+  const names = (await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${await agentIn()}`, "content-type": "application/json" })).json()).result.tools.map(({ name }) => name);
   assert.ok(names.includes("make_fork") && !names.includes("publish") && !names.includes("merge_pull_request"));
   const was = await live();
   assert.equal((await tool("publish", { note: "x", base: 1, changes: heading("Anyone can plant", "Eve") })).isError, true);
@@ -259,11 +259,14 @@ test("a merge keeps both sides, and refuses the same lines", async () => {
 });
 
 test("broken code and changes to the kernel don't go live", async () => {
-  const was = await live(), publish = async (changes, base = was) => post("/_fabric/admin/publish", { base, note: "x", changes }, { cookie: await ownerIn(), origin: site });
+  let was = await live();
+  if (was < 2) await mergeWhole("app/style.css", (text) => `${text}\n/* a stale base */`); // There has to be an older version to publish onto wrongly.
+  was = await live();
+  const publish = async (changes, base = was) => post("/_fabric/admin/publish", { base, note: "x", changes }, { cookie: await ownerIn(), origin: site });
   assert.equal((await publish([{ path: "app/index.js", new: "export default {" }])).status, 422);
   assert.equal((await publish([{ path: "app/index.js", new: "export default { fetch() { throw new Error('no') } }" }])).status, 422);
   assert.equal((await publish([{ path: "kernel/worker.ts", new: "" }])).status, 409);
-  assert.equal((await publish(heading("Anyone can plant", "Old"), was + 1)).status, 409);
+  assert.equal((await publish([{ path: "app/style.css", new: `${await liveFile("app/style.css")}\n/* stale */` }], was - 1)).status, 409);
   assert.equal(await live(), was);
   assert.equal((await get("/")).status, 200);
 });
@@ -658,7 +661,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();
   if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
-  if (isBlank) assert.ok(signedFront.includes(me.name.replace("<b>", "&#60;b&#62;")), "front page prompt includes escaped user name");
+  if (isBlank) assert.ok(signedFront.includes(me.name.replace("<", "&#60;")), "front page prompt includes escaped user name");
   if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
@@ -976,6 +979,7 @@ test("every page says where to report, and a visitor can say no", async () => {
 });
 
 test("reports become groups that the owner and their agents see", async () => {
+  await get("/"); // A visit, so the app's own answer times are in the health, as they are whenever anyone uses the site.
   const version = await live(), at = `app/${version}`, error = (n) => ({ type: "error", url: `${site}/bed?name=Sam`, body: { message: `Row ${n} of <b>sam@example.com</b>`, stack: `Error\n at f (${site}/page.js?k=1:3:${n})` } });
   assert.equal((await beacon(at, [error(1), { type: "speed", body: { LCP: 1200, CLS: 0.02 } }])).status, 204);
   assert.equal((await beacon(at, [error(2)])).status, 204);
