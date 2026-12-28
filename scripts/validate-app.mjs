@@ -4,9 +4,9 @@
 // Usage: node scripts/validate-app.mjs [appDir] [--repo] [--json] [--strict]
 // With `runtime: false` (for code from outside this repository) the in-process import & smoke test is skipped:
 // the checks stay non-executing, because someone else's code must not run in this process.
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripJsonc } from "./jsonc.mjs";
 import { isMain, SECRET_PATH_RE } from "./shared.mjs";

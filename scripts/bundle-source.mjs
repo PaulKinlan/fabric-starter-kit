@@ -3,10 +3,10 @@
 // @ts-check
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { stripJsonc } from "./jsonc.mjs";
-import { SECRET_PATH_RE } from "./shared.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stripJsonc } from "./jsonc.mjs";
+import { SECRET_PATH_RE } from "./shared.mjs";
 import { formatReport, validateApp } from "./validate-app.mjs";
 
 const app = process.env.APP_FOLDER ?? "app"; // The tests use examples/garden.
