@@ -1,37 +1,27 @@
 // The whole site, on `wrangler dev` with an empty database: what a stranger, the owner and the owner's agent can do.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { gzipSync, inflateSync } from "node:zlib";
 import { checkSite } from "../scripts/check-site.mjs";
+import { code, startSite } from "./harness.mjs";
 
-const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
-const folder = mkdtempSync(join(tmpdir(), "fabric-"));
-let server, cookie, agent;
-
-before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:no", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
-  for (let i = 0; i < 90; i++) {
-    if (await fetch(`${site}/_fabric`).then((r) => r.ok, () => false)) return;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  throw new Error("wrangler dev didn't start");
-});
-after(() => process.kill(-server.pid));
+const { port, site, folder, stop } = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
+let cookie, agent, account;
+after(stop);
 
 const get = (path, headers = {}) => fetch(site + path, { headers, redirect: "manual" });
 const post = (path, body, headers = {}) => fetch(site + path, { method: "POST", redirect: "manual", headers, body: typeof body === "string" || body instanceof URLSearchParams ? body : JSON.stringify(body) });
-const owner = async (path, fields) => post(`/_fabric/admin/${path}`, new URLSearchParams(fields), { cookie: await ownerIn(), origin: site });
+const owner = (path, fields) => post(`/_fabric/admin/${path}`, new URLSearchParams(fields), { cookie, origin: site });
 const offer = async (changes, note = "A test", base = 1) => (await post("/_fabric/pull-requests", { note, base, changes })).json();
 const pull = async (id) => (await get(`/_fabric/pull-requests/${id}`)).json();
 const live = async () => Number((await (await get("/_fabric", { accept: "application/json" })).json()).version);
-const tool = async (name, args = {}, key) => {
-  key ??= await agentIn();
+const tool = async (name, args = {}, key = agent) => {
   const { result } = await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { authorization: `Bearer ${key}`, "content-type": "application/json" })).json();
   return { ...result, text: result.content[0].text };
 };
@@ -65,62 +55,6 @@ const makePasskey = () => {
 const ownerKey = makePasskey(), samKey = makePasskey();
 const step = (name, body, origin = site) => post(`/_fabric/admin/sign-in/${name}`, body, { origin });
 
-// What a test needs, made on the spot, so any one test below runs on its own
-// (node --test --test-name-pattern) and the whole file still runs in order.
-const accountPost = (name, body, headers = {}) => post(`/_fabric/account/${name}`, body, { origin: site, "content-type": "application/json", ...headers });
-const session = (response) => response.headers.get("set-cookie").split(";")[0];
-const form = async (cookie) => {
-  const html = await (await get("/", { cookie })).text();
-  return /name="fabric-ticket" value="([0-9a-f]{64})"/.exec(html)?.[1]
-    ?? /request\.headers\.set\("fabric-ticket",\s*"([0-9a-f]{64})"\)/.exec(html)?.[1];
-};
-const plant = (cookie, ticket) => post("/plant", new URLSearchParams(ticket ? { "fabric-ticket": ticket } : {}), { cookie, origin: "null" });
-
-// The owner's session: with the setup code while the site is fresh, otherwise by signing in with the passkey above.
-const ownerIn = async () => {
-  if (cookie) return cookie;
-  const made = await step("new-options", { code, name: "Pat" });
-  if (made.status === 200) {
-    const { options, id } = await made.json();
-    assert.equal((await step("new", { code, id, response: ownerKey.created(options.challenge) })).status, 200);
-  } else assert.equal(made.status, 403, "an owner is already here; the setup code works once");
-  const again = await (await step("options", {})).json(), entered = await step("check", { id: again.id, response: ownerKey.signed(again.options.challenge) });
-  assert.equal(entered.status, 200);
-  cookie = entered.headers.getSetCookie().find((c) => c.startsWith("fabric_session=")).split(";")[0];
-  return cookie;
-};
-
-// A key for the owner's agent, minted here if no test minted one yet.
-const agentIn = async () => {
-  if (agent) return agent;
-  const page = await (await owner("agent", { name: "Pat's agent" })).text();
-  agent = /fabric_[\w-]+/.exec(page)[0];
-  return agent;
-};
-
-// A visitor's account of their own: a passkey, a session, and a name no other test used.
-let visitors = 0;
-const visitor = async (name = `Vic ${++visitors} ${randomBytes(4).toString("hex")}`) => {
-  const key = makePasskey();
-  const { options, id } = await (await accountPost("new-options", { name })).json();
-  const made = await accountPost("new", { id, response: key.created(options.challenge) });
-  assert.equal(made.status, 200);
-  const cookie = session(made), mine = JSON.parse(await (await get("/_fabric/account/data", { cookie })).text()).account;
-  return { name: mine.name, id: mine.id, key, cookie };
-};
-
-// A file as it is live now, and a merge that replaces it whole from the live version,
-// so it applies whatever ran before. Returns the version it made, for undo.
-const liveFile = async (path) => (await get(`/_fabric/source/live/${path}`)).text();
-const mergeWhole = async (path, turn) => {
-  const sent = await offer([{ path, new: turn(await liveFile(path)) }], "A test", await live());
-  assert.equal((await owner("pull", { id: sent.id, action: "merge", revision: (await pull(sent.id)).revision })).status, 303);
-  return Number((await (await fetch(sent.statusUrl)).json()).version);
-};
-
-// How many people have an account, read off the owner page.
-const peopleCount = async () => Number(/(\d+) pe(?:ople have|rson has)/.exec(await (await get("/_fabric/admin", { cookie: await ownerIn() })).text())[1]);
-
 test("a stranger can find and read the source, and every hash is right", async () => {
   const front = await get("/");
   assert.equal((await fetch(site, { method: "HEAD" })).status, 200);
@@ -146,7 +80,7 @@ test("the site is a Git remote", () => {
 
 test("nobody gets in without the setup code or the passkey", async () => {
   assert.equal((await get("/_fabric/admin")).status, 401);
-  assert.equal((await post("/_fabric/admin/undo", "id=2", { origin: site })).status, 401);
+  assert.equal((await owner("undo", { id: 2 })).status, 401);
   assert.equal((await post("/_fabric/admin/mcp", { id: 1 }, { "content-type": "application/json" })).status, 401);
   assert.equal((await step("new-options", { code: "wrong", name: "Eve" })).status, 403);
   assert.equal((await step("new-options", { code, name: "Eve" }, "https://evil.example")).status, 403);
@@ -190,9 +124,8 @@ test("the owner makes a passkey once, and signs in with it", async () => {
 });
 
 test("the owner's forms only work from the owner's page", async () => {
-  const admin = await ownerIn();
-  for (const origin of ["null", "https://evil.example"]) assert.equal((await post("/_fabric/admin/undo", "id=1", { cookie: admin, origin })).status, 403);
-  assert.equal((await post("/_fabric/admin/undo", "id=1", { cookie: admin })).status, 403);
+  for (const origin of ["null", "https://evil.example"]) assert.equal((await post("/_fabric/admin/undo", "id=1", { cookie, origin })).status, 403);
+  assert.equal((await post("/_fabric/admin/undo", "id=1", { cookie })).status, 403);
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -225,68 +158,51 @@ test("the app's code reaches nothing", async () => {
     return new Response(JSON.stringify({ net, given: Object.keys(given), cookie: request.headers.get("cookie"), auth: request.headers.get("authorization") }), { headers: { "set-cookie": "fabric_session=x; Path=/", "content-security-policy": "x" } });
   } }`;
   const { text } = await tool("make_fork", { note: "Look around", base: 1, changes: [{ path: "app/index.js", new: code }] }), { id } = JSON.parse(text);
-  const response = await get(`/_fabric/forks/${id}/`, { cookie: await ownerIn(), authorization: "Bearer x" });
+  const response = await get(`/_fabric/forks/${id}/`, { cookie, authorization: "Bearer x" });
   assert.equal(response.headers.get("set-cookie"), null);
   assert.match(response.headers.get("content-security-policy"), /^sandbox/);
   assert.deepEqual(await response.json(), { net: "none", given: ["store", "user", "mine", "tell"], cookie: null, auth: null });
 });
 
 test("an agent can make forks and answer, but not publish", async () => {
-  const names = (await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${await agentIn()}`, "content-type": "application/json" })).json()).result.tools.map(({ name }) => name);
+  const names = (await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${agent}`, "content-type": "application/json" })).json()).result.tools.map(({ name }) => name);
   assert.ok(names.includes("make_fork") && !names.includes("publish") && !names.includes("merge_pull_request"));
-  const was = await live();
   assert.equal((await tool("publish", { note: "x", base: 1, changes: heading("Anyone can plant", "Eve") })).isError, true);
-  assert.equal(await live(), was);
+  assert.equal(await live(), 1);
 });
 
 test("a merge keeps both sides, and refuses the same lines", async () => {
-  const was = await live();
   const a = await offer(heading("<h1>A shared garden</h1>", "<h1>One</h1>")), b = await offer(heading("<h1>A shared garden</h1>", "<h1>Two</h1>"));
   const c = await offer([{ path: "app/style.css", old: "min-height: 160px", new: "min-height: 200px" }]);
   const merge = async ({ id }) => (await owner("pull", { id, action: "merge", revision: (await pull(id)).revision, answer: "Thanks" })).status;
   assert.equal(await merge(a), 303);
   assert.equal(await merge(b), 409);
   assert.equal(await merge(c), 303);
-  assert.equal(await live(), was + 2);
+  assert.equal(await live(), 3);
   assert.match(await (await get("/")).text(), /<h1>One/);
   const status = await (await fetch(a.statusUrl)).json();
-  assert.deepEqual([status.status, status.version, status.answer], ["merged", String(was + 1), "Thanks"]);
-  // Leave the garden as it was, so a test after this one sees the version it expects.
-  assert.equal((await owner("undo", { id: was + 2 })).status, 303);
-  assert.equal((await owner("undo", { id: was + 1 })).status, 303);
-  assert.doesNotMatch(await (await get("/")).text(), /<h1>One/);
-  assert.match(await (await get("/_fabric/source/live/app/style.css")).text(), /min-height: 160px/);
+  assert.deepEqual([status.status, status.version, status.answer], ["merged", "2", "Thanks"]);
 });
 
 test("broken code and changes to the kernel don't go live", async () => {
-  let was = await live();
-  if (was < 2) await mergeWhole("app/style.css", (text) => `${text}\n/* a stale base */`); // There has to be an older version to publish onto wrongly.
-  was = await live();
-  const publish = async (changes, base = was) => post("/_fabric/admin/publish", { base, note: "x", changes }, { cookie: await ownerIn(), origin: site });
+  const publish = (changes) => post("/_fabric/admin/publish", { base: 3, note: "x", changes }, { cookie, origin: site });
   assert.equal((await publish([{ path: "app/index.js", new: "export default {" }])).status, 422);
   assert.equal((await publish([{ path: "app/index.js", new: "export default { fetch() { throw new Error('no') } }" }])).status, 422);
   assert.equal((await publish([{ path: "kernel/worker.ts", new: "" }])).status, 409);
-  assert.equal((await publish([{ path: "app/style.css", new: `${await liveFile("app/style.css")}\n/* stale */` }], was - 1)).status, 409);
-  assert.equal(await live(), was);
+  assert.equal((await post("/_fabric/admin/publish", { base: 2, note: "x", changes: heading("Anyone can plant", "Old") }, { cookie, origin: site })).status, 409);
+  assert.equal(await live(), 3);
   assert.equal((await get("/")).status, 200);
 });
 
 test("undo takes back one version and keeps the ones after it", async () => {
-  const marker = `/* undo-me ${randomBytes(4).toString("hex")} */`;
-  const first = await mergeWhole("app/style.css", (text) => `${text}\n${marker}`);
-  const second = await mergeWhole("app/page.html", (text) => text.replace(/<h1>[^<]*</, "<h1>Undid one<"));
-  assert.equal((await owner("undo", { id: first })).status, 303);
-  assert.ok(!(await (await get("/_fabric/source/live/app/style.css")).text()).includes(marker), "the first version's change is gone");
-  assert.match(await (await get("/")).text(), /<h1>Undid one/, "a later version's change stays");
-  const into = join(folder, "clone-undo");
-  execFileSync("git", ["clone", "-q", site, into]);
-  assert.ok(!readFileSync(join(into, "app/style.css"), "utf8").includes(marker));
-  assert.equal((await owner("undo", { id: second })).status, 303);
-  assert.doesNotMatch(await (await get("/")).text(), /Undid one/, "and the site is as it was");
+  assert.equal((await owner("undo", { id: 2 })).status, 303);
+  assert.match(await (await get("/")).text(), /<h1>A shared garden/);
+  assert.match(await (await get("/_fabric/source/live/app/style.css")).text(), /min-height: 200px/);
+  execFileSync("git", ["-C", join(folder, "clone"), "pull", "-q", "--ff-only"]);
+  assert.match(readFileSync(join(folder, "clone/app/style.css"), "utf8"), /200px/);
 });
 
 test("anyone can open an old version, see what it changed and run it", async () => {
-  if ((await (await get("/_fabric/versions")).json()).length < 2) await mergeWhole("app/style.css", (text) => `${text}\n/* an older version */`);
   const list = await (await get("/_fabric/versions")).json(), now = await live();
   assert.equal(list[0].id, now);
   const second = await (await get("/_fabric/versions/2")).json(), files = await (await get("/_fabric/source/2")).json();
@@ -383,7 +299,7 @@ test("the inbox carries a conversation", async () => {
   assert.equal(answered.status, 200);
   assert.match(await answered.text(), /Pat's agent: Yes/);
   assert.equal((await get(at, { "if-none-match": answered.headers.get("etag") })).status, 304);
-  const page = await (await get("/_fabric/admin", { cookie: await ownerIn() })).text();
+  const page = await (await get("/_fabric/admin", { cookie })).text();
   assert.ok(page.includes("&#60;b&#62;on") && !page.includes("<b>on"));
 });
 
@@ -441,7 +357,11 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(!forkDeployHtml.includes("deploy.workers.cloudflare.com"));
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
-  assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
+  // What the script says names the button that is on the page, and it promises no tab that a browser would block.
+  const deployScript = await (await get("/_fabric/browser/fork-deploy.js")).text(), connect = "Connect repo in Cloudflare";
+  assert.ok(deployScript.includes("split,splitposition=right,splitsize=55") && forkDeployHtml.includes(`>${connect}</a>`));
+  assert.ok(deployScript.includes(`Import complete! Click ${connect}`) && !/make sure it's public|click Deploy|Auto-open/i.test(deployScript + forkDeployHtml));
+  assert.equal(deployScript.match(/window\.open\(/g).length, 1, "only in the click on Copy Git URL");
   const repoWrangler = readFileSync("wrangler.jsonc", "utf8");
   assert.doesNotMatch(repoWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "wrangler.jsonc omits PASSKEY_HOME and ADDRESSES from active vars");
   const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");
@@ -499,9 +419,17 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.match(kernelFavicon.headers.get("content-security-policy"), /sandbox/);
 });
 
+const accountPost = (step, body, headers = {}) => post(`/_fabric/account/${step}`, body, { origin: site, "content-type": "application/json", ...headers });
+const session = (response) => response.headers.get("set-cookie").split(";")[0];
+const form = async (cookie) => {
+  const html = await (await get("/", { cookie })).text();
+  return /name="fabric-ticket" value="([0-9a-f]{64})"/.exec(html)?.[1]
+    ?? /request\.headers\.set\("fabric-ticket",\s*"([0-9a-f]{64})"\)/.exec(html)?.[1];
+};
+const plant = (cookie, ticket) => post("/plant", new URLSearchParams(ticket ? { "fabric-ticket": ticket } : {}), { cookie, origin: "null" });
+
 test("anyone can make an account, and the app hears who they are", async () => {
-  const was = await live();
-  if (was > 1) await owner("undo", { id: was }); // Back to the garden when a test before merged something.
+  await owner("undo", { id: await live() }); // Back to the garden.
   assert.equal((await post("/_fabric/account/new-options", { name: "Eve" }, { origin: "null" })).status, 403, "the app's pages can't do this");
   assert.equal((await accountPost("new-options", { name: " \u202e " })).status, 400);
   const { options, id } = await (await accountPost("new-options", { name: "Sam <b>" })).json(), made = await accountPost("new", { id, response: samKey.created(options.challenge) });
@@ -529,16 +457,15 @@ test("anyone can make an account, and the app hears who they are", async () => {
   assert.equal((await fetch(`${site}/plant`, { method: "POST", redirect: "manual", body: upload })).status, 303);
   assert.equal((await (await get("/")).text()).match(/Planted by Sam/g).length, 3);
   assert.equal((await get("/_fabric/admin", { cookie: sam })).status, 401, "an account isn't the owner");
+  account = sam;
 });
 
 test("what someone keeps stays theirs, and comes with them", async () => {
-  const me = await visitor(), account = me.cookie;
   const shared = await (await get("/_fabric/data/live")).text();
-  assert.ok(!shared.includes(me.name) && !shared.includes("~people"));
+  assert.ok(!shared.includes("Sam") && !shared.includes("~people"));
   assert.equal((await get("/_fabric/account/data")).status, 401);
-  for (let i = 0; i < 3; i++) assert.equal((await plant(account, await form(account))).status, 303);
   const text = await (await get("/_fabric/account/data", { cookie: account })).text(), file = JSON.parse(text);
-  assert.equal(file.account.name, me.name);
+  assert.equal(file.account.name, "Sam <b>");
   assert.equal(file.shared.plants.length, 3);
   assert.ok(file.mine.last);
   assert.equal((await accountPost("import", { mine: { last: "🌵", note: { a: 1 } } }, { cookie: account })).status, 200);
@@ -551,13 +478,12 @@ test("what someone keeps stays theirs, and comes with them", async () => {
   assert.deepEqual(await (await get(`/_fabric/forks/${sent.id}/`, { cookie: account })).json(), { user: null, all: [], direct: "refused" }, "a fork doesn't hear who it is");
   await owner("pull", { id: sent.id, action: "merge", revision: (await pull(sent.id)).revision });
   const { user, all, direct } = await (await get("/", { cookie: account })).json();
-  assert.equal(user.name, me.name);
+  assert.equal(user.name, "Sam <b>");
   assert.ok(all.length && all.every((key) => key.startsWith("plant:")) && direct === "refused");
   await owner("undo", { id: await live() });
 });
 
 test("a visitor can pair an agent via cds-for-agents handshake and revoke it", async () => {
-  const me = await visitor(), account = me.cookie;
   const regRes = await post("/_fabric/agents/register", JSON.stringify({ name: "steve-helper" }), { "content-type": "application/json" });
   assert.equal(regRes.status, 201);
   const reg = await regRes.json();
@@ -585,7 +511,7 @@ test("a visitor can pair an agent via cds-for-agents handshake and revoke it", a
   // whoami proves human + agent identity.
   const whoami = await (await get("/_fabric/agents/whoami", { authorization: `Bearer ${paired.token}` })).json();
   assert.equal(whoami.agentName, "steve-helper");
-  assert.equal(whoami.account.name, me.name);
+  assert.equal(whoami.account.name, "Sam <b>");
 
   // Paired agent submits a PR with verified attribution.
   const prRes = await post("/_fabric/pull-requests", JSON.stringify({ note: "Paired PR", base: await live(), changes: heading("Anyone can plant", "Verified plant") }), { authorization: `Bearer ${paired.token}`, "content-type": "application/json" });
@@ -596,7 +522,7 @@ test("a visitor can pair an agent via cds-for-agents handshake and revoke it", a
   const detail = await pull(pr.id);
   assert.equal(detail.verified, true);
   assert.equal(detail.agentName, "steve-helper");
-  assert.match(detail.by, new RegExp(`${me.name} \\(via steve-helper\\)`));
+  assert.match(detail.by, /Sam <b> \(via steve-helper\)/);
 
   // Revoking immediately invalidates the token.
   assert.equal((await accountPost("agent-revoke", { agentId: paired.agentId }, { cookie: account })).status, 200);
@@ -604,7 +530,6 @@ test("a visitor can pair an agent via cds-for-agents handshake and revoke it", a
 });
 
 test("a confirmation code can't be guessed: five wrong ones end it", async () => {
-  const account = (await visitor()).cookie;
   const json = { "content-type": "application/json" }, reg = await (await post("/_fabric/agents/register", { name: "guesser" }, json)).json();
   const { code: right } = await (await accountPost("agent-approve", { claimId: reg.agentId }, { cookie: account })).json();
   const guess = (code) => post("/_fabric/agents/confirm", { agentId: reg.agentId, code }, json);
@@ -613,7 +538,6 @@ test("a confirmation code can't be guessed: five wrong ones end it", async () =>
 });
 
 test("a fork that runs here never gets a visitor's ticket, and can't ask for a password", async () => {
-  const account = (await visitor()).cookie;
   const code = `export default { async fetch(request) { return new Response(request.method + " " + await request.text(), { status: 401, headers: { "www-authenticate": "Basic realm=x" } }); } };`;
   const { id } = JSON.parse((await tool("make_fork", { note: "Echo", base: 1, changes: [{ path: "app/index.js", new: code }] })).text);
   const ticket = await form(account), answer = await post(`/_fabric/forks/${id}/`, new URLSearchParams({ "fabric-ticket": ticket, plant: "rose" }));
@@ -621,8 +545,7 @@ test("a fork that runs here never gets a visitor's ticket, and can't ask for a p
   assert.equal(answer.headers.get("www-authenticate"), null);
 });
 
-test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async () => {
-  const me = await visitor(`Pair ${randomBytes(3).toString("hex")} <b`), account = me.cookie;
+test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async (t) => {
   // Check account page shows Account ID + claim-code prompt generator.
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
   assert.match(acctHtml, /Account ID: <code>[0-9a-f-]{36}<\/code>/i);
@@ -660,16 +583,17 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const made = await offer(ownApp, "Blank page check", await live());
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();
-  if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
-  if (isBlank) assert.ok(signedFront.includes(me.name.replace("<", "&#60;")), "front page prompt includes escaped user name");
-  if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
 
   // Exact unmodified stock starter app may mint claim codes inline via fabric-ticket (never cookie alone or foreign origin).
   const pageTicket = await form(account);
   assert.ok(pageTicket);
-  if (isBlank) {
+  // Says that it was left out, once app/ holds another app: nothing else here checks the inline codes.
+  await t.test("the blank first page can make a claim code", { skip: isBlank ? false : "app/ isn't the blank page any more" }, async () => {
+    assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
+    assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+    assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
     const preflightClaim = await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } });
     assert.equal(preflightClaim.status, 204);
     assert.equal(preflightClaim.headers.get("access-control-allow-origin"), "null");
@@ -684,7 +608,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
     assert.equal(inlineClaimRes.status, 200);
     const inlineClaimed = await inlineClaimRes.json();
     assert.equal((await accountPost("agent-revoke", { agentId: inlineClaimed.agentId }, { cookie: account })).status, 200);
-  }
+  });
 
   await owner("undo", { id: await live() });
 
@@ -719,7 +643,6 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
 });
 
 test("live account activity, contributor MCP, pair page, try import, and /_fabric discovery work together", async () => {
-  const account = (await visitor()).cookie;
   // /_fabric advertises contributor MCP, pair page, skill, AGENTS.md, and browser-only fallback guidance.
   const fabJson = await (await get("/_fabric", { accept: "application/json" })).json();
   assert.equal(fabJson.starterKit.mcp, "/_fabric/mcp");
@@ -798,7 +721,6 @@ test("live account activity, contributor MCP, pair page, try import, and /_fabri
 });
 
 test("an account can pair and use multiple agents simultaneously and revoke them independently", async () => {
-  const account = (await visitor()).cookie;
   const mintA = await (await accountPost("claim-code", {}, { cookie: account })).json();
   const mintB = await (await accountPost("claim-code", {}, { cookie: account })).json();
   assert.match(mintA.claimId, UUID_RE);
@@ -832,7 +754,6 @@ test("an account can pair and use multiple agents simultaneously and revoke them
 });
 
 test("per-fork inbox routes messages to the fork owner and paired agents only", async () => {
-  const account = (await visitor()).cookie;
   const mintA = await (await accountPost("claim-code", {}, { cookie: account })).json();
   const agentA = await (await post("/_fabric/agents/claim", JSON.stringify({ claimCode: mintA.claimCode, name: "fork-owner-bot" }), { "content-type": "application/json" })).json();
   const ownedFork = await (await post("/_fabric/forks", JSON.stringify({ note: "Inbox demo fork", base: await live(), changes: heading("Anyone can plant", "Inbox plant") }), { authorization: `Bearer ${agentA.token}`, "content-type": "application/json" })).json();
@@ -863,7 +784,7 @@ test("per-fork inbox routes messages to the fork owner and paired agents only", 
   assert.equal((await post(`${threadPath}/reply`, { body: "intruder" }, { authorization: `Bearer ${agentB.token}`, "content-type": "application/json" })).status, 403);
 
   // Host site owner's /_fabric/admin inbox does NOT contain Account A's fork message.
-  const adminHtml = await (await get("/_fabric/admin", { cookie: await ownerIn() })).text();
+  const adminHtml = await (await get("/_fabric/admin", { cookie })).text();
   assert.ok(!adminHtml.includes("Can you add dark mode?"), "fork inbox message stays out of site owner inbox");
 
   // Fork owner sees the message on /_fabric/account#fork-inbox and in /_fabric/account/activity.
@@ -918,44 +839,39 @@ test("deterministic checkSite passes against the live starter site", async () =>
 });
 
 test("deleting an account takes its data, its sign-in and its name off what stays", async () => {
-  const me = await visitor(), account = me.cookie;
-  const lists = async () => [...await (await get("/_fabric/forks")).json(), ...await (await get("/_fabric/pull-requests")).json()];
-  // Something of theirs everywhere a name shows: a plant, a fork made by a paired agent, and two messages.
-  assert.equal((await plant(account, await form(account))).status, 303);
-  const { claimCode } = await (await accountPost("claim-code", {}, { cookie: account })).json();
-  const { token } = await (await post("/_fabric/agents/claim", { claimCode, name: "last-bot" })).json();
-  const made = await (await post("/_fabric/forks", { note: "Yours to keep", base: await live(), changes: [{ path: "app/style.css", new: `${await liveFile("app/style.css")}\n/* stays */` }] }, { authorization: `Bearer ${token}`, "content-type": "application/json" })).json();
-  const asked = new URL((await post("/_fabric/inbox", "From someone who leaves", { authorization: `Bearer ${token}` })).headers.get("location")).pathname;
-  assert.ok((await (await get(asked)).text()).startsWith(me.name));
-  const toFork = await post(`/_fabric/forks/${made.id}/_fabric/inbox`, "For the fork's owner alone");
   const { account: { id: theirId, name } } = await (await get("/_fabric/account/data", { cookie: account })).json();
+  const lists = async () => [...await (await get("/_fabric/forks")).json(), ...await (await get("/_fabric/pull-requests")).json()];
   const mine = (await lists()).filter(({ accountId }) => accountId === theirId);
   assert.ok(mine.length && mine.every(({ by }) => by.startsWith(name)));
-  const head = async () => (await (await get(`/_fabric/git/forks/${made.id}/info/refs`)).text()).split("\t")[0], object = (id) => get(`/_fabric/git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
-  const commit = await head();
+  const { claimCode } = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  const { token } = await (await post("/_fabric/agents/claim", { claimCode, name: "last-bot" })).json();
+  const asked = new URL((await post("/_fabric/inbox", "From someone who leaves", { authorization: `Bearer ${token}` })).headers.get("location")).pathname;
+  assert.ok((await (await get(asked)).text()).startsWith(name));
+  const toFork = await post(`/_fabric/forks/${mine[0].id}/_fabric/inbox`, "For the fork's owner alone");
+  const head = async () => (await (await get(`/_fabric/git/forks/${mine[0].id}/info/refs`)).text()).split("\t")[0], commit = await head(), object = (id) => get(`/_fabric/git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
   assert.equal((await object(commit)).status, 200);
-  assert.match(await (await get("/")).text(), new RegExp(`Planted by ${name}`));
-  const had = await peopleCount();
+
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /2 people have/);
   assert.equal((await accountPost("delete", {})).status, 401);
   assert.equal((await accountPost("delete", {}, { cookie: account })).status, 200);
-  assert.equal(await peopleCount(), had - 1);
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
   assert.equal((await get("/_fabric/account/data", { cookie: account })).status, 401);
-  assert.doesNotMatch(await (await get("/")).text(), new RegExp(`Planted by ${name}`));
+  assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
   const after = (await lists()).filter(({ id }) => mine.some((one) => one.id === id));
   assert.equal(after.length, mine.length, "what they published stays");
   assert.ok(after.every(({ by, accountId, agentName, verified }) => by === "someone" && accountId === null && agentName === null && verified === false));
   assert.equal(await (await get(asked)).text(), "sender: From someone who leaves\n");
   assert.equal((await get(new URL(toFork.headers.get("location")).pathname)).status, 404);
-  assert.doesNotMatch(await (await get("/_fabric/admin", { cookie: await ownerIn() })).text(), /For the fork.{1,5}s owner alone/, "what was for them alone doesn't go to the site's owner");
+  assert.doesNotMatch(await (await get("/_fabric/admin", { cookie })).text(), /For the fork.{1,5}s owner alone/, "what was for them alone doesn't go to the site's owner");
   assert.equal((await object(commit)).status, 404, "the commit with their name");
   const nameless = inflateSync(Buffer.from(await (await object(await head())).arrayBuffer())).toString();
   assert.match(nameless, /author someone </);
 
   const again = await (await accountPost("options", {})).json();
-  assert.equal((await accountPost("check", { id: again.id, response: me.key.signed(again.options.challenge) })).status, 403);
+  assert.equal((await accountPost("check", { id: again.id, response: samKey.signed(again.options.challenge) })).status, 403);
 });
 
-const problems = async (place, key) => JSON.parse((await tool("read_health", place ? { place } : {}, key)).text);
+const problems = async (place, key = agent) => JSON.parse((await tool("read_health", place ? { place } : {}, key)).text);
 const beacon = (place, reports, headers = {}) => post(`/_fabric/reports/${place}`, reports, { "content-type": "text/plain", "user-agent": "Mozilla/5.0 (Linux; Android 10; K) Chrome/159.0.0.0 Mobile", ...headers });
 
 test("every page says where to report, and a visitor can say no", async () => {
@@ -979,7 +895,6 @@ test("every page says where to report, and a visitor can say no", async () => {
 });
 
 test("reports become groups that the owner and their agents see", async () => {
-  await get("/"); // A visit, so the app's own answer times are in the health, as they are whenever anyone uses the site.
   const version = await live(), at = `app/${version}`, error = (n) => ({ type: "error", url: `${site}/bed?name=Sam`, body: { message: `Row ${n} of <b>sam@example.com</b>`, stack: `Error\n at f (${site}/page.js?k=1:3:${n})` } });
   assert.equal((await beacon(at, [error(1), { type: "speed", body: { LCP: 1200, CLS: 0.02 } }])).status, 204);
   assert.equal((await beacon(at, [error(2)])).status, 204);
@@ -999,7 +914,7 @@ test("reports become groups that the owner and their agents see", async () => {
   assert.ok(list.some(({ message }) => message === "The tab crashed: oom"));
   assert.deepEqual(list.filter(({ type }) => type === "tab-died").map(({ message }) => message), ["Died crashed"], "a reload isn't a crash");
   assert.ok(speed.some(({ metric, p75 }) => metric === "LCP" && Math.abs(p75 - 1200) < 60) && speed.some(({ metric }) => metric === "server"));
-  const page = await (await get("/_fabric/admin", { cookie: await ownerIn() })).text();
+  const page = await (await get("/_fabric/admin", { cookie })).text();
   assert.ok(page.includes("Row 2 of &#60;b&#62;") && page.includes("Largest content"));
   assert.equal((await owner("problem-clear", { key: found.key })).status, 303);
   assert.ok(!(await problems("app")).problems.some(({ key }) => key === found.key));
@@ -1023,7 +938,7 @@ test("what a fork's server code logs and how it fails reach its author and the o
   assert.equal(failed.page, "GET /bad");
   assert.equal(logged.message, "About to fail Error: inner");
   assert.ok(list.every(({ place }) => place === `fork-${id}`) && !JSON.stringify(list).includes("secret"));
-  assert.match(await (await get("/_fabric/admin", { cookie: await ownerIn() })).text(), /No such bed 12/);
+  assert.match(await (await get("/_fabric/admin", { cookie })).text(), /No such bed 12/);
 });
 
 test("the owner hears about what is new, by webhook and in a feed, without anyone's words", async () => {
@@ -1035,12 +950,11 @@ test("the owner hears about what is new, by webhook and in a feed, without anyon
   });
   await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
   const heard = () => (got.length ? Promise.resolve(got.shift()) : new Promise((resolve, reject) => { const late = setTimeout(() => reject(new Error("No notice came")), 15_000); waiting.push((body) => { clearTimeout(late); resolve(body); }); }));
-  const address = `http://127.0.0.1:${receiver.address().port}/a-secret-path`, admin = await ownerIn();
-  const page = async () => (await get("/_fabric/admin", { cookie: admin })).text();
-  const add = (fields) => post("/_fabric/admin/hook", new URLSearchParams(fields), { cookie: admin, origin: site });
+  const address = `http://127.0.0.1:${receiver.address().port}/a-secret-path`, page = async () => (await get("/_fabric/admin", { cookie })).text();
+  const add = (fields) => post("/_fabric/admin/hook", new URLSearchParams(fields), { cookie, origin: site });
   try {
     assert.equal((await post("/_fabric/admin/hook", new URLSearchParams({ address, kind: "message" }), { origin: site })).status, 401);
-    assert.equal((await post("/_fabric/admin/hook", new URLSearchParams({ address, kind: "message" }), { cookie: admin, origin: "https://evil.example" })).status, 403);
+    assert.equal((await post("/_fabric/admin/hook", new URLSearchParams({ address, kind: "message" }), { cookie, origin: "https://evil.example" })).status, 403);
     assert.equal((await add({ address: `${site}/_fabric/inbox`, kind: "message" })).status, 400);
     for (const wrong of [500, 302]) {
       status = wrong;
@@ -1099,28 +1013,17 @@ test("a new key comes with buttons to copy it", async () => {
 });
 
 test("a key that was taken back and a session that ended don't work", async () => {
-  const admin = await ownerIn(), name = `Agent ${randomBytes(4).toString("hex")}`;
-  const page = await (await owner("agent", { name })).text(), key = /fabric_[\w-]+/.exec(page)[0];
-  const id = new RegExp(`${name}[\\s\\S]*?name="id" value="([0-9a-f-]{36})"`).exec(await (await get("/_fabric/admin", { cookie: admin })).text())[1];
+  const html = await (await get("/_fabric/admin", { cookie })).text();
+  const id = /action="\/_fabric\/admin\/agent-remove"[^>]*>[\s\S]*?name="id" value="([0-9a-f-]{36})"/.exec(html)[1];
   await owner("agent-remove", { id });
-  assert.equal((await post("/_fabric/admin/mcp", { id: 1 }, { authorization: `Bearer ${key}`, "content-type": "application/json" })).status, 401);
+  assert.equal((await post("/_fabric/admin/mcp", { id: 1 }, { authorization: `Bearer ${agent}`, "content-type": "application/json" })).status, 401);
   await owner("sign-out", {});
-  cookie = undefined; // The session ended; a later test makes a new one.
-  assert.equal((await get("/_fabric/admin", { cookie: admin })).status, 401);
+  assert.equal((await get("/_fabric/admin", { cookie })).status, 401);
 });
 
 test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs while keeping reads and inbox open", async () => {
-  const gatedPort = 25_000 + Math.floor(Math.random() * 15_000);
-  const gatedSite = `http://localhost:${gatedPort}`;
-  const gatedDir = mkdtempSync(join(tmpdir(), "fabric-gated-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(gatedPort), "--persist-to", gatedDir, "--var", `SETUP_CODE:${code}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const { site: gatedSite, stop } = await startSite();
   try {
-    let up = false;
-    for (let i = 0; i < 60; i++) {
-      if (await fetch(`${gatedSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    assert.ok(up, "gated wrangler dev started");
     const info = await (await fetch(`${gatedSite}/_fabric`, { headers: { accept: "application/json" } })).json();
     assert.equal(info.starterKit.requireAccountToPublish, true);
     const anonFork = await fetch(`${gatedSite}/_fabric/forks`, { method: "POST", body: JSON.stringify({ note: "x", changes: heading("A", "B") }) });
@@ -1133,15 +1036,12 @@ test("REQUIRE_ACCOUNT_TO_PUBLISH defaults to yes and gates anonymous forks/PRs w
     const inboxRes = await fetch(`${gatedSite}/_fabric/inbox`, { method: "POST", body: "Anonymous question" });
     assert.equal(inboxRes.status, 202);
   } finally {
-    process.kill(-proc.pid);
+    stop();
   }
 });
 
 test("passkey domain migration supports legacy ROR sign-in and native owner/visitor re-registration", async () => {
-  const migPort = 26_000 + Math.floor(Math.random() * 14_000);
-  const migSite = `http://localhost:${migPort}`;
-  const migDir = mkdtempSync(join(tmpdir(), "fabric-mig-"));
-  const proc = spawn("npx", ["wrangler", "dev", "--port", String(migPort), "--persist-to", migDir, "--var", `SETUP_CODE:${code}`, "--var", "PASSKEY_HOME:legacy.example", "--var", `ADDRESSES:localhost:${migPort}`, "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
+  const { site: migSite, stop } = await startSite({ vars: (port) => ({ PASSKEY_HOME: "legacy.example", ADDRESSES: `localhost:${port}` }) });
   const migPasskey = (rpId) => {
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
     const clientJson = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: migSite, crossOrigin: false }));
@@ -1163,17 +1063,10 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
   };
   const migPost = (path, body, headers = {}) => fetch(migSite + path, { method: "POST", headers: { origin: migSite, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   try {
-    let up = false;
-    for (let i = 0; i < 60; i++) {
-      if (await fetch(`${migSite}/_fabric`).then((r) => r.ok, () => false)) { up = true; break; }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    assert.ok(up, "migration wrangler dev started");
-
     // 1. Related Origin Requests JSON is served with expected origin.
     const rorRes = await fetch(`${migSite}/.well-known/webauthn`);
     assert.equal(rorRes.status, 200);
-    assert.deepEqual(await rorRes.json(), { origins: [`https://localhost:${migPort}`] });
+    assert.deepEqual(await rorRes.json(), { origins: [`https://${new URL(migSite).host}`] });
 
     // 2. Dual-RPID options: default is native (localhost), mode:"legacy" uses PASSKEY_HOME.
     const adminNativeOpts = await (await migPost("/_fabric/admin/sign-in/options", {})).json();
@@ -1274,6 +1167,6 @@ test("passkey domain migration supports legacy ROR sign-in and native owner/visi
     const adminHtml4 = await (await fetch(`${migSite}/_fabric/admin`, { headers: { cookie: adminCookie } })).text();
     assert.ok(!adminHtml4.includes("Remove owner"), "last owner has no Remove owner button");
   } finally {
-    process.kill(-proc.pid);
+    stop();
   }
 });

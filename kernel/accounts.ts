@@ -6,14 +6,15 @@
 // - Forks never hear who someone is, because strangers wrote them.
 // - The owner's sign-in is separate, in sign-in.ts. An account here can't do what the owner can.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
-import { isOwnerAccount, listOwnerAccountIds, ownerPasskey, removeOwnerAccount, usedOwnerPasskey } from "./sign-in.ts";
 import { readBody, readBytes, Refused, senderOf, sha256 } from "./core.ts";
 import { browserOf } from "./reports.ts";
-import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
+import type { Kernel } from "./store.ts";
+import type { Env, ResolvedVisitorAgent, User } from "./types.ts";
 
 type Store = DurableObjectStub<Kernel>;
 const COOKIE = "fabric_account", MONTH = 30 * 86_400_000, MINUTES = 5 * 60_000;
 export const TICKET = "fabric-ticket"; // The name of the header, and of the field in forms.
+const BIGGEST_IMPORT = 20_000_000; // What goes to the store in one call can be 32 MB.
 const ALLOWED_AGENT_SCOPES = new Set(["inbox", "forks", "pull-requests"]);
 
 export const toText = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -21,10 +22,11 @@ export const toBytes = (text: string) => Uint8Array.from(atob(text.replace(/-/g,
 export const random = (size = 32) => toText(crypto.getRandomValues(new Uint8Array(size)));
 export const confirmCode = () => `CONF-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 export const humanClaimCode = () => `FSK-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+// Without a list an agent may do all three. With one it gets what the list says, so a list with a mistake in it gets nothing.
 export const parseScopes = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return ["inbox", "forks", "pull-requests"];
-  const valid = [...new Set(value.map((s) => String(s)).filter((s) => ALLOWED_AGENT_SCOPES.has(s)))];
-  return valid.length ? valid : ["inbox", "forks", "pull-requests"];
+  if (value === undefined || value === null) return [...ALLOWED_AGENT_SCOPES];
+  if (!Array.isArray(value) || !value.length || !value.every((scope) => ALLOWED_AGENT_SCOPES.has(scope))) throw new Refused(400, `\`scopes\` is a list with some of: ${[...ALLOWED_AGENT_SCOPES].join(", ")}`);
+  return [...new Set(value as string[])];
 };
 export async function resolveVisitorAgent(request: Request, store: Store): Promise<ResolvedVisitorAgent | null> {
   const token = /^Bearer (fsk_agent_[\w-]{20,200})$/.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -149,20 +151,13 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     if (!(await store.tryLimit("account-check", sender, 100, Infinity))) throw new Refused(429, "Too many tries. Wait a day");
     const { id, response } = await body(), kept = await recall<{ challenge: string; rpID?: string }>(id), credId = String(response?.id);
     const expectedRPID = kept.rpID || at.rpID;
-    const passkey = await store.passkey(credId), fromOwner = await ownerPasskey(store, credId);
-    if (!passkey && !fromOwner) throw new Refused(403, "No account here has that passkey");
-    const key = passkey ?? fromOwner!.passkey;
+    const key = await store.passkey(credId);
+    if (!key) throw new Refused(403, "No account here has that passkey");
     const { verified, authenticationInfo } = await verifyAuthenticationResponse({ response: response as AuthenticationResponseJSON, expectedChallenge: kept.challenge, expectedOrigin: at.origin, expectedRPID, requireUserVerification: false, credential: { id: key.id, publicKey: toBytes(key.publicKey), counter: key.counter } }).catch(wrong);
     if (!verified) return wrong();
     const extra = { rpId: expectedRPID, needsMigration: Boolean(at.legacyRpID && expectedRPID === at.legacyRpID) };
-    if (passkey) {
-      await store.usedPasskey(passkey.id, authenticationInfo.newCounter, expectedRPID);
-      if (fromOwner) await usedOwnerPasskey(store, passkey.id, authenticationInfo.newCounter, expectedRPID);
-      return start(passkey.account, extra);
-    }
-    await usedOwnerPasskey(store, fromOwner!.passkey.id, authenticationInfo.newCounter, expectedRPID);
-    await store.ensureOwnerAccount({ id: fromOwner!.owner.userId, name: fromOwner!.owner.name }, { ...fromOwner!.passkey, counter: authenticationInfo.newCounter, rpId: fromOwner!.passkey.rpId || expectedRPID });
-    return start(fromOwner!.owner.userId, extra);
+    await store.usedPasskey(key.id, authenticationInfo.newCounter, expectedRPID);
+    return start(key.account, extra);
   }
   if (step === "claim-code") {
     const account = me().user;
@@ -194,14 +189,11 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     return json(unpack(await store.replyForkInbox(account.id, String(conversation ?? ""), String(msg ?? ""), account.name)));
   }
   if (step === "name") { await store.renameAccount(me().user.id, nameOf((await body()).name)); return json({ ok: true }); }
-  if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, 2_000_000))));
+  if (step === "import") return json(unpack(await store.importMine(me().user, await readBody(request, BIGGEST_IMPORT))));
   if (step === "sign-out") { if (who) await store.endSession(who.ticket); return json({ ok: true }, { "set-cookie": cookie("", url, 0) }); }
   if (step === "delete") {
     const userId = me().user.id;
-    if (await isOwnerAccount(store, userId)) {
-      if ((await listOwnerAccountIds(store)).length <= 1) throw new Refused(409, "You are the only site owner. Adopt another owner at /_fabric/admin before deleting this account");
-      await removeOwnerAccount(store, userId);
-    }
+    if (await store.isOwner(userId) && (await store.removeOwner(userId)).status === 409) throw new Refused(409, "You are the only site owner. Adopt another owner at /_fabric/admin before deleting this account");
     unpack(await store.deleteAccount(userId));
     return json({ ok: true }, { "set-cookie": cookie("", url, 0) });
   }
