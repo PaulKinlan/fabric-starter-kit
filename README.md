@@ -26,7 +26,7 @@ The skill lives at [`skills/fabric/SKILL.md`](skills/fabric/SKILL.md). `AGENTS.m
 
 ## Try it
 
-On a computer with Node:
+On a computer with Node 22.19.0 or later (run `nvm use` to select the version in `.nvmrc`):
 
 ```
 npm install
