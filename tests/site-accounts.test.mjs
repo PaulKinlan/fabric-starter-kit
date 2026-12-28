@@ -7,7 +7,7 @@ test("anyone can make an account, and the app hears who they are", async (t) => 
   const app = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
   t.after(app.stop);
   const { site, get, post, accountPost, form, plant } = app;
-  const admin = await app.setUp();
+  await app.setUp();
   const samKey = makePasskey(site);
   assert.equal((await post("/_fabric/account/new-options", { name: "Eve" }, { origin: "null" })).status, 403, "the app's pages can't do this");
   assert.equal((await accountPost("new-options", { name: " \u202e " })).status, 400);
