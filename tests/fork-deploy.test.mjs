@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripJsonc } from "../scripts/jsonc.mjs";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -51,10 +52,13 @@ reply = (request, response) => record(response);
 const again = () => (reply = (request, response) => record(response));
 
 // Runs scripts/bundle-source.mjs in a fresh copy of the repository, the way wrangler does before a deploy.
+// The copy list is wrangler.jsonc's watch_dir — the same list bundle-source publishes — plus wrangler.jsonc itself.
 // The child fetches the record from this process's server, so it must run while the parent stays live.
+const watch = JSON.parse(stripJsonc(readFileSync(join(repo, "wrangler.jsonc"), "utf8"))).build.watch_dir;
+if (!Array.isArray(watch) || !watch.length) throw new Error("the fixture needs wrangler.jsonc's build.watch_dir");
 const deploy = async (env) => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-fork-deploy-"));
-  for (const entry of ["app", "examples", "kernel", "scripts", "skills", "tests", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc", ".gitignore", ".dev.vars.example"]) {
+  for (const entry of [...new Set([...watch, "wrangler.jsonc"])]) {
     cpSync(join(repo, entry), join(dir, entry), { recursive: true });
   }
   rmSync(join(dir, "kernel/source.ts"), { force: true }); // a failed build must leave nothing behind
@@ -85,8 +89,14 @@ test("an unpinned FORK_URL refuses to embed a mutable record, and says how to pi
 test("a deploy pinned to the reviewed revision embeds exactly that fork's app", async () => {
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${revision}` });
   assert.equal(run.status, 0, run.out);
-  assert.ok(hits.some((url) => url.endsWith(`?revision=${revision}`)), "the record is fetched with its pin");
-  assert.ok(run.wrote.includes("pinned app"), "the fork's app is embedded");
+  assert.ok(
+    hits.some((url) => url.endsWith(`?revision=${revision}`)),
+    "the record is fetched with its pin",
+  );
+  // The test file itself is part of the published source now, so a text marker alone can't prove the embed:
+  // the app entry's JSON-escaped form (with \n and \" escapes) appears in the built source only if the fork's
+  // app was embedded — the test file holds the same text unescaped, inside a template literal.
+  assert.ok(run.wrote.includes(JSON.stringify(app["app/index.js"])), "the fork's app is embedded");
   assert.ok(!run.wrote.includes(stock), "the repository's app is not embedded");
   assert.ok(run.out.includes(APP_HASH), "the build prints the embedded app hash in the kernel's form");
   assert.match(run.out, new RegExp(revision, "i"), "the build prints the pinned revision");
@@ -144,8 +154,12 @@ test("the downloaded app is validated without being run, and a broken one refuse
 test("validating the fork's app never executes its code in the build", async () => {
   // Top-level code that shouts if anyone imports it. Static checks don't forbid it, so the app is embedded —
   // but the marker must never appear in the build's output: validation checked the files, it didn't run them.
-  const canary = "FORK-CANARY-RAN";
-  const shouting = { ...app, "app/index.js": `process.stdout.write("${canary}");\nprocess.exit?.(7);\nexport default { fetch: () => new Response("pinned app") };\n` };
+  // The marker is unique per run: this test file is part of the published source and must not contain it.
+  const canary = `fork-canary-${process.pid}-${Date.now()}`;
+  const shouting = {
+    ...app,
+    "app/index.js": `process.stdout.write("${canary}");\nprocess.exit?.(7);\nexport default { fetch: () => new Response("pinned app") };\n`,
+  };
   reply = (request, response) => record(response, revisionOf(kernelFiles({ ...files, ...shouting })), shouting);
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${revisionOf(kernelFiles({ ...files, ...shouting }))}` });
   again();
