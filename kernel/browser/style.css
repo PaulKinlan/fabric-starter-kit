@@ -3,7 +3,7 @@
 :root {
   color-scheme: light dark; font: 17px/1.55 "Avenir Next", Seravek, "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;
   --cloth: light-dark(#eef1f6, #131a2b); --panel: light-dark(#fff, #1b2438); --ink: light-dark(#1a2340, #e6eaf4); --faint: light-dark(#56607c, #a3aec8); --line: light-dark(#d3d9e6, #303c58);
-  --indigo: light-dark(#2f3f9e, #a9b8ff); --on-indigo: light-dark(#fff, #131a2b); --madder: light-dark(#a8263a, #ff9da8); --weld: #e9b93a; --green: light-dark(#14693b, #86dfa9);
+  --indigo: light-dark(#2f3f9e, #a9b8ff); --on-indigo: light-dark(#fff, #131a2b); --madder: light-dark(#a8263a, #ff9da8); --on-madder: light-dark(#fff, #131a2b); --weld: #e9b93a; --green: light-dark(#14693b, #86dfa9);
   background: var(--cloth); color: var(--ink); scroll-behavior: smooth; accent-color: var(--indigo);
 }
 @media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } }
@@ -18,7 +18,7 @@ main > p, main > ul, main > .words { max-width: 68ch; }
 h1 { font-size: clamp(1.8rem, 6vw, 2.5rem); line-height: 1.12; letter-spacing: -.02em; font-weight: 700; margin: 0 0 16px; text-wrap: balance; overflow-wrap: anywhere; }
 h2 { font-size: 1.3rem; line-height: 1.25; letter-spacing: -.01em; margin: 40px 0 8px; } h3 { font-size: 1rem; margin: 20px 0 6px; }
 a { color: var(--indigo); text-underline-offset: 3px; }
-span, time { color: var(--faint); }
+span, time { color: var(--faint); } :is(button, .button) span { color: inherit; }
 code, pre, textarea[name=text] { font: 14px/1.55 ui-monospace, "Cascadia Code", Menlo, monospace; } code { overflow-wrap: anywhere; }
 pre { background: var(--cloth); border-radius: 8px; padding: 12px 14px; overflow-x: auto; } main > pre { background: var(--panel); }
 pre span { color: inherit; } .added { color: var(--green); } .removed { color: var(--madder); }
@@ -55,7 +55,7 @@ button.quiet, .button.quiet { min-height: 44px; padding: 8px 12px; border-color:
 .want-row { display: flex; align-items: flex-end; gap: 8px; }
 .want-row textarea { flex: 1; field-sizing: content; width: 100%; height: auto; min-block-size: 2.2lh; max-block-size: 10lh; margin-top: 6px; resize: none; }
 .voice-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; font-size: 0.9rem; border-radius: 999px; }
-.voice-btn.listening { color: #fff; background: var(--madder); border-color: var(--madder); }
+.voice-btn.listening { color: var(--on-madder); background: var(--madder); border-color: var(--madder); }
 .voice-status { margin: 6px 0 0; font-size: 0.86rem; color: var(--faint); }
 .voice-status:empty { display: none; }
 .voice-popup main { max-width: 460px; padding: 20px; }
@@ -123,9 +123,9 @@ button.ide-btn, button.ide-btn.quiet, .button.ide-btn { min-height: 30px; paddin
 #file-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 #file-list button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font: 13.5px/1.35 ui-monospace, "Cascadia Code", Menlo, monospace; font-weight: 400; text-align: left; cursor: pointer; transition: background 150ms ease, color 150ms ease; }
 #file-list button:hover { background: color-mix(in srgb, var(--indigo) 8%, transparent); }
-#file-list button[aria-selected="true"] { background: color-mix(in srgb, var(--indigo) 14%, var(--panel)); border-color: color-mix(in srgb, var(--indigo) 32%, transparent); color: var(--indigo); font-weight: 600; }
+#file-list button[aria-current="true"] { background: color-mix(in srgb, var(--indigo) 14%, var(--panel)); border-color: color-mix(in srgb, var(--indigo) 32%, transparent); color: var(--indigo); font-weight: 600; }
 #file-list .file-icon { flex: none; width: 14px; height: 14px; color: var(--faint); }
-#file-list button[aria-selected="true"] .file-icon { color: var(--indigo); }
+#file-list button[aria-current="true"] .file-icon { color: var(--indigo); }
 #file-list .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #file-list .file-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--weld); }
 .ide-editor textarea[name=text] { flex: 1; min-height: 0; width: 100%; margin: 0; padding: 12px 14px; border: 0; border-radius: 0; background: var(--panel); color: var(--ink); font: 13.5px/1.55 ui-monospace, "Cascadia Code", Menlo, monospace; resize: none; tab-size: 2; }

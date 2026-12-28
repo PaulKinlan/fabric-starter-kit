@@ -1,5 +1,7 @@
 // The page at /_fabric/try. It holds the edited files and hands them to fork.html, a sandboxed frame that runs them.
 // It never runs the code itself: this page is on the site's own origin, where the owner may be signed in.
+import { LONGEST_LINK, pack, unpack, withBundle } from "./links.js";
+
 const form = document.querySelector("#edit"), frame = document.querySelector("#fork"), about = document.querySelector("#about");
 const { text, note } = form.elements;
 const fileList = document.querySelector("#file-list"), fileCount = document.querySelector("#file-count");
@@ -12,11 +14,6 @@ const json = async (response) => {
   return answer;
 };
 const post = (address, body) => fetch(address, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) }).then(json);
-
-// A link to a fork carries its changes, compressed, after the #. Browsers don't send that part to the server.
-const through = async (stream, bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
-const pack = async (value) => btoa(Array.from(await through(new CompressionStream("deflate-raw"), new TextEncoder().encode(JSON.stringify(value))), (byte) => String.fromCharCode(byte)).join("")).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-const unpack = async (words) => JSON.parse(new TextDecoder().decode(await through(new DecompressionStream("deflate-raw"), Uint8Array.from(atob(words.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt()))));
 
 // Someone who follows a link came for the app, so the code waits behind a button.
 const visiting = (name) => {
@@ -73,42 +70,10 @@ const setImportOpen = (open) => {
 importToggle?.addEventListener("click", () => setImportOpen(importPanel.hidden));
 importClose?.addEventListener("click", () => setImportOpen(false));
 
-const isAppPath = (p) => typeof p === "string" && p.startsWith("app/") && !p.includes("..") && !p.includes("\\");
 const applyBundle = (raw) => {
-  const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected a JSON object");
-  const nextFiles = { ...live.files };
-  let applied = 0;
-  if (Array.isArray(parsed.changes)) {
-    for (const ch of parsed.changes) {
-      if (!ch || !isAppPath(ch.path)) throw new Error(`Invalid app path: ${ch?.path}`);
-      if (ch.new === null) {
-        delete nextFiles[ch.path];
-      } else if (typeof ch.new === "string") {
-        if (typeof ch.old === "string" && Object.hasOwn(nextFiles, ch.path)) {
-          const idx = nextFiles[ch.path].indexOf(ch.old);
-          if (idx === -1) throw new Error(`Text to replace not found in ${ch.path}`);
-          nextFiles[ch.path] = nextFiles[ch.path].slice(0, idx) + ch.new + nextFiles[ch.path].slice(idx + ch.old.length);
-        } else {
-          nextFiles[ch.path] = ch.new;
-        }
-      } else {
-        throw new Error(`Change for ${ch.path} needs a string or null "new" value`);
-      }
-      applied++;
-    }
-    if (typeof parsed.note === "string") note.value = parsed.note.slice(0, 200);
-  } else {
-    for (const [k, v] of Object.entries(parsed)) {
-      if (!isAppPath(k)) continue;
-      if (v === null) delete nextFiles[k];
-      else if (typeof v === "string") nextFiles[k] = v;
-      else continue;
-      applied++;
-    }
-  }
-  if (!applied) throw new Error("No app/ files found in that JSON bundle");
-  files = nextFiles;
+  const { files: next, applied, note: words } = withBundle(live.files, JSON.parse(raw));
+  files = next;
+  if (words !== null) note.value = words;
   visited = "";
   setGit(location.origin, "Clone the base app with Git (publish fork to get a fork Git URL)");
   setDeploy("");
@@ -173,11 +138,15 @@ try {
     visiting(`Version ${version.id}`);
     about.textContent = "The app as it was then, inside your browser, with today's public data. What you put in is gone when you reload. To bring it back, open the code and send it as a pull request.";
   } else if (hash.has("fork")) {
-    for (const [name, body] of Object.entries(await unpack(hash.get("fork")))) if (body === null) delete files[name]; else files[name] = String(body);
+    ({ files } = withBundle(live.files, await unpack(hash.get("fork"))));
     setGit(location.origin, "Clone the base app with Git (save as a fork to get a fork Git URL)");
     visiting("A fork");
   } else if (hash.has("fork-json")) {
-    applyBundle(hash.get("fork-json"));
+    const words = hash.get("fork-json");
+    if (words.length > LONGEST_LINK) throw new Error("That link holds too much");
+    const bundle = withBundle(live.files, JSON.parse(words));
+    files = bundle.files;
+    note.value = bundle.note ?? "";
     visiting(note.value.trim() || "Imported fork");
   } else if (hash.has("import")) {
     setImportOpen(true);
@@ -215,7 +184,7 @@ const updateMeta = () => {
 
 const updateSelectedState = () => {
   for (const btn of fileList.querySelectorAll("button[data-path]")) {
-    btn.setAttribute("aria-selected", btn.dataset.path === currentPath ? "true" : "false");
+    btn.setAttribute("aria-current", btn.dataset.path === currentPath ? "true" : "false");
   }
 };
 
@@ -232,11 +201,9 @@ const renderFileList = () => {
   if (fileCount) fileCount.textContent = `${names.length}`;
   fileList.replaceChildren(...names.map((name) => {
     const li = document.createElement("li");
-    li.setAttribute("role", "none");
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.setAttribute("role", "option");
-    btn.setAttribute("aria-selected", name === currentPath ? "true" : "false");
+    btn.setAttribute("aria-current", name === currentPath ? "true" : "false");
     btn.dataset.path = name;
     btn.title = name;
     const label = document.createElement("span");
@@ -246,6 +213,7 @@ const renderFileList = () => {
     if (files[name] !== baseline[name]) {
       const dot = document.createElement("span");
       dot.className = "file-dot";
+      dot.setAttribute("role", "img");
       dot.setAttribute("aria-label", "Modified");
       btn.append(dot);
     }
@@ -363,10 +331,10 @@ let words = "";
 const stopped = (problem) => {
   words = problem.slice(0, 500);
   if (!visited) return say(`Something went wrong in the fork: ${words}`);
-  tell.querySelector("pre").textContent = words;
   tell.querySelector("button").disabled = false;
   told.textContent = "";
-  tell.hidden = false;
+  tell.hidden = false; // Before the words: a screen reader says what appears in a part of the page that is already there.
+  tell.querySelector("pre").textContent = words;
 };
 tell.querySelector("button").addEventListener("click", async ({ target }) => {
   target.disabled = true;

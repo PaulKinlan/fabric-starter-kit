@@ -1,11 +1,10 @@
-// Guided GitHub Importer -> live GitHub API detection -> Deploy to Cloudflare on /_fabric/fork.
+// Guided GitHub Importer -> live GitHub API detection -> Connect repo in Cloudflare on /_fabric/fork.
 const panel = document.querySelector("#gh-deploy-panel");
 const gitUrlInput = document.querySelector("#gh-git-url");
 const importOpenBtn = document.querySelector("#gh-import-open");
 const copyStatus = document.querySelector("#gh-copy-status");
 const watchForm = document.querySelector("#gh-watch-form");
 const repoInput = document.querySelector("#gh-repo");
-const autoCheck = document.querySelector("#gh-auto");
 const statusEl = document.querySelector("#gh-status");
 const deployLink = document.querySelector("#gh-cf-deploy");
 
@@ -57,11 +56,11 @@ const checkRepo = async ({ owner, repo }) => {
     const repoRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { headers: { accept: "application/vnd.github+json" } });
     if (repoRes.status === 403 || repoRes.status === 429) {
       stopWatch();
-      if (statusEl) statusEl.textContent = "GitHub API rate limit reached. Wait a moment or click Deploy once import completes.";
+      if (statusEl) statusEl.textContent = "GitHub API rate limit reached. Click Connect repo in Cloudflare once the import completes.";
       return;
     }
     if (repoRes.status === 404) {
-      if (statusEl) statusEl.textContent = `Waiting for GitHub to create/import ${owner}/${repo}… (make sure it's public)`;
+      if (statusEl) statusEl.textContent = `Waiting for GitHub to create/import ${owner}/${repo}… A private repo never shows up here: click Connect repo in Cloudflare once GitHub says it is ready.`;
       return;
     }
     if (!repoRes.ok) {
@@ -75,14 +74,9 @@ const checkRepo = async ({ owner, repo }) => {
     if (wranglerRes.ok && appRes.ok) {
       stopWatch();
       if (deployLink) deployLink.href = CF_IMPORT_URL;
-      if (autoCheck?.checked) {
-        window.open(CF_IMPORT_URL, "_blank", SPLIT_FEATURES);
-        if (statusEl) {
-          statusEl.textContent = `Import complete! Opening Cloudflare Import a repository side-by-side — select ${owner}/${repo} and add SETUP_CODE from Step 3.`;
-        }
-      } else if (statusEl) {
-        statusEl.textContent = `Import complete! Click Connect repo in Cloudflare below and select ${owner}/${repo}.`;
-      }
+      // A browser blocks a tab that opens by itself this long after a click, and doesn't say so. So this asks for the click.
+      if (statusEl) statusEl.textContent = `Import complete! Click Connect repo in Cloudflare, select ${owner}/${repo} and add SETUP_CODE from Step 3.`;
+      deployLink?.focus();
       return;
     }
     if (statusEl) statusEl.textContent = `Repository ${owner}/${repo} found — waiting for files to finish importing…`;

@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { needWrangler } from "../scripts/shared.mjs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,6 @@ export const session = (response) => response.headers.get("set-cookie").split(";
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const ownApp = readdirSync("app", { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${entry.parentPath}/${entry.name}`).map((path) => ({ path, new: readFileSync(path, "utf8") }));
 export const isBlank = existsSync("app/copy.txt");
-const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 const root = fileURLToPath(new URL("..", import.meta.url));
 const freePort = () => new Promise((resolve, reject) => {
   const server = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
@@ -34,10 +34,9 @@ export async function startSite(options = {}) {
 }
 
 async function start({ vars = {}, app = "examples/garden", folder = mkdtempSync(join(tmpdir(), "fabric-")) }) {
-  if (!existsSync(wrangler)) throw new Error("Wrangler isn't installed here. Run npm install first");
   const port = await freePort(), site = `http://localhost:${port}`;
   const settings = { SETUP_CODE: code, ...(typeof vars === "function" ? vars(port) : vars) };
-  const server = spawn(process.execPath, [wrangler, "dev", "--port", String(port), "--inspector-port", String(await freePort()), "--persist-to", folder, ...Object.entries(settings).flatMap(([name, value]) => ["--var", `${name}:${value}`]), "--show-interactive-dev-session=false"], {
+  const server = spawn(process.execPath, [needWrangler(), "dev", "--port", String(port), "--inspector-port", String(await freePort()), "--persist-to", folder, ...Object.entries(settings).flatMap(([name, value]) => ["--var", `${name}:${value}`]), "--show-interactive-dev-session=false"], {
     cwd: root,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -74,7 +73,9 @@ function visitor(site) {
       ?? /request\.headers\.set\("fabric-ticket",\s*"([0-9a-f]{64})"\)/.exec(html)?.[1];
   };
   const plant = (cookie, ticket) => post("/plant", new URLSearchParams(ticket ? { "fabric-ticket": ticket } : {}), { cookie, origin: "null" });
-  const tool = async (name, args = {}, key) => {
+  const tool = async (first, second = {}, third) => {
+    // Both site.tool(name, args, key) and site.tool(key, name, args) are in use.
+    const keyFirst = typeof second === "string", key = keyFirst ? first : third, name = keyFirst ? second : first, args = keyFirst ? (third ?? {}) : second;
     const { result } = await (await post("/_fabric/admin/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { authorization: `Bearer ${key}`, "content-type": "application/json" })).json();
     return { ...result, text: result.content[0].text };
   };

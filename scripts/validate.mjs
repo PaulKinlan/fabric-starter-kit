@@ -3,7 +3,7 @@
 // Usage:
 //   fabric-check [appDir] [--json] [--strict] [--no-repo]
 //   fabric-check https://your-site.example/ [--json] [--strict] [--all-files]
-import { checkSite, formatReport as formatSite } from "./check-site.mjs";
+import { checkOrStop, formatReport as formatSite } from "./check-site.mjs";
 import { validateApp, formatReport as formatApp } from "./validate-app.mjs";
 
 const args = process.argv.slice(2);
@@ -20,10 +20,10 @@ protocol, hash, CSP sandbox, Git remote, and auth-boundary checks).`);
 
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const target = args.find((a) => !a.startsWith("--"));
-const isUrl = Boolean(target && /^https?:\/\//i.test(target));
+const isUrl = Boolean(target && /^[a-z][a-z0-9+.-]*:\/\//i.test(target));
 
 const report = isUrl
-  ? await checkSite(target, { strict: flags.has("--strict"), allFiles: flags.has("--all-files") })
+  ? await checkOrStop(target, { strict: flags.has("--strict"), allFiles: flags.has("--all-files") })
   : await validateApp({ appDir: target ?? "app", repo: !flags.has("--no-repo"), strict: flags.has("--strict") });
 
 console.log(flags.has("--json") ? JSON.stringify(report, null, 2) : (isUrl ? formatSite(report) : formatApp(report)));

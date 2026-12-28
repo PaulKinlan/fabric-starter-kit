@@ -74,7 +74,7 @@ test("a fork that runs here never gets a visitor's ticket, and can't ask for a p
   assert.equal(answer.headers.get("www-authenticate"), null);
 });
 
-test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async () => {
+test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async (t) => {
   const { cookie: account } = await app.makeAccount("Sam <b>");
   // Check account page shows Account ID + claim-code prompt generator.
   const acctHtml = await (await get("/_fabric/account", { cookie: account })).text();
@@ -113,16 +113,17 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const made = await offer(ownApp, "Blank page check", await live());
   await owner("pull", { id: made.id, action: "merge", revision: (await pull(made.id)).revision });
   const signedFront = await (await get("/", { cookie: account })).text();
-  if (isBlank) assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
-  if (isBlank) assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
-  if (isBlank) assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
   assert.doesNotMatch(signedFront, /fsk_agent_[0-9a-f]{64}/, "front page must never expose bearer tokens");
   assert.doesNotMatch(signedFront, /FSK-[0-9A-F]{16}/, "front page must never expose claim codes");
 
   // Exact unmodified stock starter app may mint claim codes inline via fabric-ticket (never cookie alone or foreign origin).
   const pageTicket = await form(account);
   assert.ok(pageTicket);
-  if (isBlank) {
+  // Says that it was left out, once app/ holds another app: nothing else here checks the inline codes.
+  await t.test("the blank first page can make a claim code", { skip: isBlank ? false : "app/ isn't the blank page any more" }, async () => {
+    assert.ok(signedFront.includes(minted.accountId), "front page prompt includes signed-in user.id");
+    assert.ok(signedFront.includes("Sam &#60;b&#62;"), "front page prompt includes escaped user name");
+    assert.ok(signedFront.includes('id="mint-claim"'), "front page renders inline claim-code button instead of navigating away");
     const preflightClaim = await fetch(`${site}/_fabric/account/claim-code`, { method: "OPTIONS", headers: { origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, fabric-ticket" } });
     assert.equal(preflightClaim.status, 204);
     assert.equal(preflightClaim.headers.get("access-control-allow-origin"), "null");
@@ -137,7 +138,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
     assert.equal(inlineClaimRes.status, 200);
     const inlineClaimed = await inlineClaimRes.json();
     assert.equal((await accountPost("agent-revoke", { agentId: inlineClaimed.agentId }, { cookie: account })).status, 200);
-  }
+  });
 
   await owner("undo", { id: await live() });
 

@@ -18,6 +18,10 @@ export const isUuid = (value: unknown): value is string => typeof value === "str
 export const isPath = (path: unknown): path is string =>
   typeof path === "string" && path.length <= 200 && /^[\w.-]+(\/[\w.-]+)*$/.test(path) && !path.split("/").some((part) => part === "." || part === ".." || part === ".git" || part === "__proto__");
 
+// Names that start with a dot often hold secrets or belong to a tool, and what lands here is published. These are the ones the repository has.
+const DOT_NAMES = new Set([".gitignore", ".dev.vars.example", ".github"]);
+const isHidden = (path: string) => path.split("/").some((part, i) => part.startsWith(".") && !(i === 0 && DOT_NAMES.has(part)));
+
 // The app owns this folder and can change it while it runs. Everything else only changes with a deploy.
 export const APP = "app/";
 export const inApp = (path: string) => path.startsWith(APP);
@@ -27,6 +31,7 @@ export function readChanges(value: unknown): Change[] {
   return value.map((change) => {
     const { path, old = null, new: text } = (change ?? {}) as Record<string, unknown>;
     if (!isPath(path)) throw new Refused(400, "Each change needs a `path` such as app/index.js");
+    if (text !== null && isHidden(path)) throw new Refused(400, `${path}: a name can't start with a dot, since everything here is published`);
     if (!(old === null || typeof old === "string") || !(text === null || typeof text === "string")) throw new Refused(400, `${path}: \`old\` and \`new\` are text, and \`new\` can be null`);
     return { path, old: old as string | null, new: text as string | null };
   });

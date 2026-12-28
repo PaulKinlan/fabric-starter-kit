@@ -96,7 +96,11 @@ test("an agent without an account makes an app, and app/ runs", async () => {
   assert.ok(!forkDeployHtml.includes("deploy.workers.cloudflare.com"));
   assert.ok(forkDeployHtml.includes('windowfeatures="split,splitposition=right,splitsize=55"'));
   assert.ok(forkDeployHtml.includes(`${site}/_fabric/git/forks/${made.id}.git`));
-  assert.ok((await (await get("/_fabric/browser/fork-deploy.js")).text()).includes("split,splitposition=right,splitsize=55"));
+  // What the script says names the button that is on the page, and it promises no tab that a browser would block.
+  const deployScript = await (await get("/_fabric/browser/fork-deploy.js")).text(), connect = "Connect repo in Cloudflare";
+  assert.ok(deployScript.includes("split,splitposition=right,splitsize=55") && forkDeployHtml.includes(`>${connect}</a>`));
+  assert.ok(deployScript.includes(`Import complete! Click ${connect}`) && !/make sure it's public|click Deploy|Auto-open/i.test(deployScript + forkDeployHtml));
+  assert.equal(deployScript.match(/window\.open\(/g).length, 1, "only in the click on Copy Git URL");
   const repoWrangler = readFileSync("wrangler.jsonc", "utf8");
   assert.doesNotMatch(repoWrangler, /"(PASSKEY_HOME|ADDRESSES)"\s*:/, "wrangler.jsonc omits PASSKEY_HOME and ADDRESSES from active vars");
   const smartRefsRes = await get("/_fabric/git/info/refs?service=git-upload-pack");

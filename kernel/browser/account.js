@@ -1,9 +1,11 @@
 // Passkeys, connected agents, and data on the account page.
+import { backTo } from "./links.js";
+
 const problem = document.querySelector("#problem"), on = (id, event, work) => document.querySelector(id)?.addEventListener(event, work);
 const qs = new URLSearchParams(location.search);
 const claimParam = qs.get("claim");
 const back = qs.get("back") ?? (claimParam ? `/_fabric/account?claim=${encodeURIComponent(claimParam)}` : "/");
-const home = /^\/(?![/\\])/.test(back) ? back : "/"; // Never to another site.
+const home = backTo(back, location.origin);
 const send = async (step, body) => {
   const response = await fetch(`/_fabric/account/${step}`, { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body ?? {}) });
   const answer = await response.json();
@@ -131,8 +133,9 @@ on("#agent-approve", "click", trying(async (event) => {
   const card = document.querySelector("#agent-claim-card");
   const claimId = card?.dataset.claimId;
   if (!claimId) return "";
-  event.currentTarget.disabled = true;
-  const out = await send("agent-approve", { claimId });
+  const button = event.currentTarget; // The event forgets it at the first await.
+  button.disabled = true;
+  const out = await send("agent-approve", { claimId }).catch((error) => { button.disabled = false; throw error; });
   const box = document.querySelector("#agent-claim-result");
   const codeEl = document.createElement("code");
   codeEl.textContent = out.code;
@@ -374,6 +377,7 @@ const setPromptVoiceUI = (active, status = "") => {
   promptVoiceActive = active;
   promptVoiceBtn?.setAttribute("aria-pressed", active ? "true" : "false");
   promptVoiceBtn?.classList.toggle("listening", active);
+  promptVoiceBtn?.setAttribute("aria-label", active ? "Stop dictating" : "Speak what you want to make");
   if (promptVoiceLabel) promptVoiceLabel.textContent = active ? "Stop" : "Speak";
   if (promptVoiceStatus) promptVoiceStatus.textContent = status;
 };

@@ -49,10 +49,27 @@ const load = (files) => {
 };
 
 // The site's real address, so that an app can show it. Nothing is asked there: the app answers.
-const ask = async (path, options = {}) => {
-  const told = [], answer = await app.fetch(new Request(new URL(path, location.origin), options), { store, user: { id: "you", name: "You" }, mine, tell: teller(told) });
+// `at` is the page that shows now. A relative address starts at the root, as it does on the site, where each page has <base href="/">.
+const root = `${location.origin}/`;
+let at = new URL(root);
+const outside = (url) => url.origin !== location.origin || /^\/_fabric(\/|$)/.test(url.pathname); // Not the app's: another site, or the kernel.
+const ask = async (url, options = {}) => {
+  const told = [], answer = await app.fetch(new Request(url, options), { store, user: { id: "you", name: "You" }, mine, tell: teller(told) });
   for (const one of told) frame.contentWindow?.postMessage({ told: one }, "*");
   return answer;
+};
+// Goes where the app sends it, as a browser does: what was a POST asks the next address with GET, unless the status says to send it again.
+const follow = async (url, options = {}) => {
+  let response = await ask(url, options), to = null;
+  for (let more = 20; [301, 302, 303, 307, 308].includes(response.status) && response.headers.has("location"); more--) {
+    if (!more) throw new Error("The app sends the browser on without end");
+    to = new URL(response.headers.get("location"), url);
+    if (outside(to)) return { response, url, to };
+    url = to;
+    if (response.status < 307) options = {};
+    response = await ask(url, options);
+  }
+  return { response, url, moved: Boolean(to) };
 };
 // The same as in kernel/store.ts. There is one page here, so it tells that one.
 const teller = (told) => (topic, data = null) => {
@@ -62,22 +79,71 @@ const teller = (told) => (topic, data = null) => {
   if (told.length > 9) throw new Error("One request can tell up to 10 messages");
   told.push([String(topic), JSON.parse(text)]);
 };
-const asData = async (response) => {
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  return `data:${response.headers.get("content-type") ?? "text/plain"};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
+const asAddress = (type, bytes) => `data:${type};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
+// What a page loads from the app, as a data: address, because this frame has no network. Null for what isn't the app's.
+const loaded = async (name, from) => {
+  let url;
+  try { url = new URL(name, from); } catch { return null; }
+  if (outside(url)) return null;
+  const { response, url: found } = await follow(url), type = response.headers.get("content-type") ?? "text/plain";
+  if (/^text\/css/i.test(type)) return asAddress("text/css;charset=utf-8", new TextEncoder().encode(await styled(await response.text(), found)));
+  return asAddress(type, new Uint8Array(await response.arrayBuffer()));
+};
+// The pictures and fonts that a stylesheet names are next to it, and a data: address has no next to it.
+const styled = async (text, from) => {
+  const found = [...text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)/g)], made = await Promise.all(found.map(([, ...names]) => {
+    const name = names.find((one) => one !== undefined);
+    return /^(data:|#)/i.test(name) || new URL(name, from).href === from.href ? null : loaded(name, from).catch((error) => problem(error));
+  }));
+  let i = 0;
+  return text.replace(/url\(\s*(?:"[^"]*"|'[^']*'|[^"')\s]+)\s*\)/g, (all) => { const address = made[i++]; return address ? `url("${address}")` : all; });
 };
 
-// What a page needs to send its links, forms and fetch() calls here, since there is no server behind it.
-const inPage = `(() => {
+// Runs inside the app's page. There is no server behind it, so its links, forms and fetch() calls come here. It is sent as text, so it can use
+// nothing from outside itself.
+const inPage = (site) => {
   const problem = (error) => parent.postMessage({ problem: String(error?.message ?? error) }, "*");
-  addEventListener("error", ({ target, message }) => problem(target instanceof Element ? target.localName + " didn't load: " + (target.src ?? target.href ?? "").slice(0, 200) : message), true);
+  addEventListener("error", ({ target, message }) => problem(target instanceof Element ? `${target.localName} didn't load: ${(target.src ?? target.href ?? "").slice(0, 200)}` : message), true);
   addEventListener("unhandledrejection", ({ reason }) => problem(reason));
   const ask = (message) => new Promise((resolve) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = ({ data }) => resolve(data); parent.postMessage(message, "*", [port2]); });
-  const here = (address) => address !== null && !/^([a-z][a-z0-9+.-]*:|\\/|#)/i.test(address);
-  addEventListener("click", (event) => { const link = event.target.closest?.("a[href]"); if (!link || event.defaultPrevented) return; const to = link.getAttribute("href"); if (!to || to.startsWith("#")) return; if (/^https?:\\/\\//i.test(to)) { event.preventDefault(); window.open(to, "_blank", "noopener,noreferrer"); return; } event.preventDefault(); if (here(to)) ask({ go: to, method: "GET" }); });
-  addEventListener("submit", (event) => { if (event.defaultPrevented) return; event.preventDefault(); const form = event.target, fields = new URLSearchParams(new FormData(form, event.submitter)).toString(), to = form.getAttribute("action") ?? ""; if (!here(to || "./")) return;
-    if (form.method === "post") ask({ go: to, method: "POST", body: fields, type: "application/x-www-form-urlencoded" }); else ask({ go: to.split("?")[0] + "?" + fields, method: "GET" }); });
-  window.fetch = async (to, { method = "GET", body, headers } = {}) => { const { status, bytes, type } = await ask({ fetch: String(to), method, body: body === undefined ? undefined : await new Response(body).text(), type: new Headers(headers).get("content-type") ?? "text/plain" }); return new Response(status === 204 ? null : bytes, { status, headers: { "content-type": type } }); };
+  const whole = (to) => { try { return new URL(to, site); } catch { return null; } };
+  const outside = (url) => url.origin !== new URL(site).origin || /^\/_fabric(\/|$)/.test(url.pathname);
+  // The kernel's pages and other sites open next to this. So do mailto: and tel:, which the browser gives to another app.
+  const leave = (url) => window.open(url.href, "_blank", "noopener,noreferrer");
+  addEventListener("click", (event) => {
+    const link = event.target.closest?.("a[href]"), to = link?.getAttribute("href");
+    if (!link || event.defaultPrevented || to.startsWith("#") || /^\s*javascript:/i.test(to)) return;
+    event.preventDefault();
+    const url = whole(to);
+    if (url) if (outside(url)) leave(url); else ask({ go: url.href, method: "GET" });
+  });
+  // What a request holds, in a form that can be sent here. The browser names the type, such as the boundary between a form's fields.
+  const packed = async (body, type) => { const made = new Response(body); return { type: type ?? made.headers.get("content-type"), body: await made.arrayBuffer() }; };
+  addEventListener("submit", async (event) => {
+    const form = event.target, by = event.submitter, method = (by?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get").toLowerCase();
+    if (event.defaultPrevented || method === "dialog") return;
+    event.preventDefault();
+    const fields = new FormData(form, by), words = new URLSearchParams([...fields].map(([name, value]) => [name, typeof value === "string" ? value : value.name]));
+    const to = by?.getAttribute("formaction") || form.getAttribute("action"), url = to ? whole(to) : null; // Without one, a form goes to the page it is on.
+    if (to && !url) return;
+    if (url && outside(url)) return problem(`A form can't send to ${url.origin === new URL(site).origin ? url.pathname : url.origin} from here`);
+    if (method !== "post") return ask({ go: url?.href ?? null, fields: words.toString(), method: "GET" });
+    const upload = (by?.getAttribute("formenctype") ?? form.getAttribute("enctype"))?.toLowerCase() === "multipart/form-data";
+    ask({ go: url?.href ?? null, method: "POST", ...await packed(upload ? fields : words) });
+  });
+  // An address starts where it does on the site, not at this frame's own.
+  const Asked = window.Request;
+  window.Request = class Request extends Asked { constructor(to, options) { super(to instanceof Asked ? to : whole(to) ?? to, options); } };
+  window.fetch = async (to, options) => {
+    const request = new window.Request(to, options), { signal } = request;
+    signal.throwIfAborted();
+    if (outside(new URL(request.url))) throw new TypeError(`A fork in the browser has no network, so it can't fetch ${request.url}`);
+    const sent = await request.arrayBuffer(), stopped = new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason), { once: true }));
+    const answer = await Promise.race([stopped, ask({ fetch: request.url, method: request.method, redirect: request.redirect, headers: [...request.headers], body: /^(GET|HEAD)$/.test(request.method) ? undefined : sent })]);
+    if (answer.failed) throw new TypeError(answer.failed);
+    const { status, headers, url, moved } = answer, response = new Response([204, 205, 304].includes(status) || request.method === "HEAD" ? null : answer.bytes, { status, headers });
+    return Object.defineProperties(response, { url: { value: url }, redirected: { value: moved } });
+  };
   const listeners = new Set();
   window.fabric = { listen(topic, heard, opened) {
     if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(topic)) throw new Error("A topic is up to 64 letters, digits and . : _ -");
@@ -87,18 +153,27 @@ const inPage = `(() => {
     return () => { listeners.delete(one); };
   } };
   addEventListener("message", ({ source, data }) => { if (source === parent && data?.told) for (const { topic, heard } of [...listeners]) if (topic === data.told[0]) heard(data.told[1]); });
-})()`;
+};
 
-const visit = async (path, options) => {
-  let response = await ask(path, options);
-  for (let more = 5; more && response.status >= 300 && response.status < 400 && response.headers.has("location"); more--) response = await ask(response.headers.get("location"));
-  if (!/html/.test(response.headers.get("content-type"))) return void (frame.srcdoc = `<pre>${(await response.text()).replace(/[&<]/g, (c) => `&#${c.charCodeAt()};`)}</pre>`);
-  const page = new DOMParser().parseFromString(await response.text(), "text/html");
-  for (const element of page.querySelectorAll("link[rel=stylesheet][href], script[src], img[src]")) {
-    const name = element.hasAttribute("href") ? "href" : "src", to = element.getAttribute(name);
-    if (!/^([a-z][a-z0-9+.-]*:|\/)/i.test(to)) element.setAttribute(name, await asData(await ask(to)));
-  }
-  page.head.prepend(Object.assign(page.createElement("script"), { textContent: inPage }));
+const escape = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt()};`);
+const visit = async (to, options) => {
+  const { response, url, to: left } = await follow(to, options);
+  at = url;
+  if (left) return show(new DOMParser().parseFromString(`<p>The app sends you to <a href="${escape(left.href)}">${escape(left.href)}</a>, which isn't part of it.</p>`, "text/html"));
+  if (!/html/.test(response.headers.get("content-type"))) return void (frame.srcdoc = `<pre>${escape(await response.text())}</pre>`);
+  return show(new DOMParser().parseFromString(await response.text(), "text/html"));
+};
+const show = async (page) => {
+  // A preview has no tab for an icon, and the policy of this frame refuses what these ask for.
+  for (const link of page.querySelectorAll("link[rel~=icon i], link[rel=apple-touch-icon i], link[rel=manifest i], link[rel=preload i], link[rel=modulepreload i]")) link.remove();
+  const put = async (element, name) => { const address = await loaded(element.getAttribute(name), root).catch((error) => problem(error)); if (address) element.setAttribute(name, address); };
+  await Promise.all([
+    ...[...page.querySelectorAll("link[rel~=stylesheet i][href]")].map((element) => put(element, "href")),
+    ...[...page.querySelectorAll("script[src], img[src], source[src], audio[src], video[src]")].map((element) => put(element, "src")),
+    ...[...page.querySelectorAll("video[poster]")].map((element) => put(element, "poster")),
+    ...[...page.querySelectorAll("style")].map(async (element) => { element.textContent = await styled(element.textContent, new URL(root)); }),
+  ]);
+  page.head.prepend(Object.assign(page.createElement("script"), { textContent: `(${inPage})(${JSON.stringify(root)})` }));
   frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
 };
 
@@ -108,6 +183,13 @@ addEventListener("unhandledrejection", ({ reason }) => problem(reason));
 const log = console.error;
 console.error = (...values) => { log(...values); problem(values.map((value) => value?.message ?? String(value)).join(" ")); };
 let lastSeedData = {};
+// The answer to a fetch() in the app's page. When the app fails, the page gets a 500, as it does on the site.
+const fetched = async (url, options, redirect) => {
+  const { response, url: found, to, moved = false } = redirect === "follow" ? await follow(url, options) : { response: await ask(url, options), url };
+  if (to) return { failed: `The app sent this on to ${to.href}, and a fork in the browser has no network` };
+  if (redirect === "error" && response.status >= 300 && response.status < 400 && response.headers.has("location")) return { failed: "The app sent this on to another address" };
+  return { status: response.status, headers: [...response.headers].filter(([name]) => name !== "set-cookie"), bytes: await response.arrayBuffer(), url: found.href, moved };
+};
 addEventListener("message", async ({ source, data, ports: [port] }) => {
   try {
     if (source === parent && data.files) {
@@ -118,18 +200,22 @@ addEventListener("message", async ({ source, data, ports: [port] }) => {
       mine = createStore(hasDraft ? data.draft.mine : [], scheduleDraftSync);
       ({ default: app } = await load(data.files));
       if (!hasDraft) await app.seed?.(lastSeedData, { store });
-      await visit("");
+      await visit(new URL(root));
     } else if (source === parent && data.resetDraft && app) {
       store._clear();
       mine._clear();
       await app.seed?.(lastSeedData, { store });
-      await visit("");
+      await visit(new URL(root));
     } else if (source === frame.contentWindow && typeof data?.problem === "string") problem(data.problem);
     else if (source === frame.contentWindow && app) {
-      const options = { method: data.method, ...(data.body !== undefined && data.method !== "GET" && { body: data.body, headers: { "content-type": data.type } }) };
-      if (typeof data.go === "string") return void await visit(data.go, options);
-      const response = await ask(data.fetch, options);
-      port.postMessage({ status: response.status, bytes: await response.arrayBuffer(), type: response.headers.get("content-type") ?? "text/plain" });
+      const headers = data.headers ?? (data.type ? { "content-type": data.type } : {}), options = { method: data.method, headers, ...(data.method !== "GET" && data.method !== "HEAD" && data.body?.byteLength && { body: data.body }) };
+      if (data.go !== undefined) {
+        const to = new URL(data.go ?? at);
+        if (data.fields !== undefined) to.search = data.fields;
+        return void await visit(to, options);
+      }
+      const answer = await fetched(new URL(data.fetch), options, data.redirect).catch((error) => { problem(error); return { status: 500, headers: [], bytes: new ArrayBuffer(0), url: data.fetch, moved: false }; });
+      port.postMessage(answer);
     }
   } catch (error) { problem(error); }
 });
