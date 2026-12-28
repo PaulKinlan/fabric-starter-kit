@@ -22,8 +22,8 @@ for (const path of files.filter((path) => path !== "kernel/source.ts").sort()) {
   if (app !== "app" && path.startsWith(`${app}/`)) source[`app${path.slice(app.length)}`] = text;
 }
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-// The same hash the kernel computes over a file map (kernel/store.ts): a deploy prints it so the pinned revision and the
-// embedded app can be checked against what was reviewed.
+// The kernel keeps a file map as path -> sha256(text) (kernel/core.ts, kernel/store.ts) and hashes it exactly like this
+// (revisionOf, and codeOf over the app/ entries), so a deploy log line can be compared with what the kernel stores.
 const revisionOf = (files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
 const REVISION_SHAPE = /^[0-9a-f]{64}$/i;
 if (process.env.FORK_URL) {
@@ -59,8 +59,9 @@ if (process.env.FORK_URL) {
       throw new Error(`Invalid fork app entry: ${key}`);
     }
   }
-  // The embedded app runs on the deployed site, so it is held to the same rules as one in this repository, before anything is written.
-  // validate-app checks an app folder itself, so the app/ prefix comes off.
+  // The pinned revision is a claim the record makes about itself; the bytes below are what actually gets embedded.
+  // They are only checked, never run: validate-app is told not to execute anything, because downloaded code must not
+  // run inside the build with this process's files, network and credentials.
   const scratch = mkdtempSync(join(tmpdir(), "fabric-fork-app-"));
   try {
     for (const [key, val] of Object.entries(forkApp)) {
@@ -68,7 +69,7 @@ if (process.env.FORK_URL) {
       mkdirSync(dirname(join(scratch, rel)), { recursive: true });
       writeFileSync(join(scratch, rel), val);
     }
-    const report = await validateApp({ appDir: scratch, repo: false });
+    const report = await validateApp({ appDir: scratch, repo: false, runtime: false });
     if (!report.ok) throw new Error(`The fork's app/ doesn't hold to the rules for app/ (scripts/validate-app.mjs):\n${formatReport(report).split("\n").filter((line) => line.startsWith("FAIL")).join("\n")}`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -76,7 +77,7 @@ if (process.env.FORK_URL) {
   for (const key of Object.keys(source)) if (key.startsWith("app/")) delete source[key];
   for (const [key, val] of Object.entries(forkApp)) source[key] = val;
   console.log(`Fork pinned at revision ${revision}`);
-  console.log(`Embedded app SHA-256 (app/ files, kernel hash form): ${revisionOf(forkApp)}`);
+  console.log(`Embedded app SHA-256 (kernel app-file hash, path -> sha256): ${revisionOf(Object.fromEntries(Object.entries(forkApp).map(([path, text]) => [path, sha256(text)])))}`);
 }
 const starterEntries = readdirSync("app", { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())

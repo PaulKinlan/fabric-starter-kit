@@ -1,6 +1,6 @@
 // A FORK_URL deploy embeds a fork's app/ into the Worker. It may do so only when the build pins the exact
 // revision its deployer reviewed: the pull record is mutable (its author can replace it at any time), so an
-// unpinned deploy would publish code nobody saw.
+// unpinned deploy would publish code nobody saw. And the build must check the downloaded code without ever running it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,16 +13,22 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-// kernel/store.ts hashes a file map like this; the printed app hash uses the same form.
+// The kernel keeps a file map as path -> sha256(text) and hashes the sorted pairs (kernel/store.ts revisionOf/codeOf).
+// The record's revision and the printed app hash are both that form, so a deploy log can be compared with the kernel.
+const kernelFiles = (files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)]));
 const revisionOf = (files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
+// Independent expected digest for `app` in the kernel's app-file hash form (computed once, by hand, not from the script).
+const APP_HASH = "62d68bf8e9772464703584418e885da27487ffef286657f4ef208765c9f3fa5f";
 
 const app = {
   "app/index.js": `// A pinned test app.\nexport default { fetch: () => new Response("pinned app") };\n`,
   "app/page.html": `<!doctype html><html><head><title>Pinned</title></head><body><a href="./">home</a> <a href="/_fabric/try">fork this</a></body></html>\n`,
 };
 const files = { "kernel/worker.ts": readFileSync(join(repo, "kernel/worker.ts"), "utf8"), ...app };
-const revision = revisionOf(files), older = revisionOf({ ...files, "app/index.js": `${app["app/index.js"]}// an older review\n` });
-const rejected = revisionOf({ ...files, "app/index.js": "export default {};\n" }); // an app validate-app refuses
+const revision = revisionOf(kernelFiles(files));
+const older = revisionOf(kernelFiles({ ...files, "app/index.js": `${app["app/index.js"]}// an older review\n` }));
+const secretApp = { ...app, "app/.env": "TOKEN=not-really-a-secret\n" };
+const rejected = revisionOf(kernelFiles({ ...files, ...secretApp })); // a file validate-app refuses without running anything
 const stock = readFileSync(join(repo, "app/index.js"), "utf8").slice(0, 60);
 
 // A stand-in for GET /_fabric/pull-requests/<id>: the same JSON shape, served locally.
@@ -82,7 +88,7 @@ test("a deploy pinned to the reviewed revision embeds exactly that fork's app", 
   assert.ok(hits.some((url) => url.endsWith(`?revision=${revision}`)), "the record is fetched with its pin");
   assert.ok(run.wrote.includes("pinned app"), "the fork's app is embedded");
   assert.ok(!run.wrote.includes(stock), "the repository's app is not embedded");
-  assert.match(run.out, new RegExp(`SHA-256.{0,60}${revisionOf(app)}`, "i"), "the build prints the embedded app hash");
+  assert.ok(run.out.includes(APP_HASH), "the build prints the embedded app hash in the kernel's form");
   assert.match(run.out, new RegExp(revision, "i"), "the build prints the pinned revision");
 });
 
@@ -90,7 +96,7 @@ test("FORK_REVISION pins the record without touching the URL", async () => {
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234`, FORK_REVISION: revision.toUpperCase() });
   assert.equal(run.status, 0, run.out);
   assert.ok(run.wrote.includes("pinned app"));
-  assert.match(run.out, new RegExp(`SHA-256.{0,60}${revisionOf(app)}`, "i"), "the build prints the embedded app hash");
+  assert.ok(run.out.includes(APP_HASH), "the build prints the embedded app hash in the kernel's form");
   assert.match(run.out, new RegExp(revision, "i"), "the build prints the pinned revision");
 });
 
@@ -127,12 +133,25 @@ test("a record without a revision can't be pinned", async () => {
   assert.match(run.out, /revision/i);
 });
 
-test("the embedded app is validated before anything is written", async () => {
-  reply = (request, response) => record(response, rejected, { ...app, "app/index.js": "export default {};\n" });
+test("the downloaded app is validated without being run, and a broken one refuses before anything is written", async () => {
+  reply = (request, response) => record(response, rejected, secretApp);
   const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${rejected}` });
   again();
   fail(run, "an app that fails validate-app must fail the build");
-  assert.match(run.out, /fetch/i, "the failure names what validate-app found");
+  assert.match(run.out, /secret/i, "the failure is a static check, not a runtime one");
+});
+
+test("validating the fork's app never executes its code in the build", async () => {
+  // Top-level code that shouts if anyone imports it. Static checks don't forbid it, so the app is embedded —
+  // but the marker must never appear in the build's output: validation checked the files, it didn't run them.
+  const canary = "FORK-CANARY-RAN";
+  const shouting = { ...app, "app/index.js": `process.stdout.write("${canary}");\nprocess.exit?.(7);\nexport default { fetch: () => new Response("pinned app") };\n` };
+  reply = (request, response) => record(response, revisionOf(kernelFiles({ ...files, ...shouting })), shouting);
+  const run = await deploy({ FORK_URL: `${origin}/_fabric/pull-requests/1234?revision=${revisionOf(kernelFiles({ ...files, ...shouting }))}` });
+  again();
+  assert.equal(run.status, 0, run.out);
+  assert.ok(run.wrote.includes(canary), "the app is embedded as text");
+  assert.ok(!run.out.includes(canary), "the downloaded code was never executed by the build");
 });
 
 test("a path that leaves app/ is refused", async () => {

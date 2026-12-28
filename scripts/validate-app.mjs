@@ -2,6 +2,8 @@
 // Deterministic local validator for a Fabric starter `app/` directory (and optional repo config).
 // Zero network access, zero external dependencies.
 // Usage: node scripts/validate-app.mjs [appDir] [--repo] [--json] [--strict]
+// With `runtime: false` (for code from outside this repository) the in-process import & smoke test is skipped:
+// the checks stay non-executing, because someone else's code must not run in this process.
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -209,8 +211,9 @@ export async function validateApp(options = {}) {
   const anyFabricLink = [...fileTexts.values()].some((t) => /\/_fabric(\/try|\/fork)?\b/.test(t));
   should(anyFabricLink, "App links to /_fabric, /_fabric/try, or /_fabric/fork", "add a visible link so visitors can discover forking");
 
-  // 4. In-process runtime contract smoke test
-  if (files.includes(indexRel) && importsOk && !cycle) {
+  // 4. In-process runtime contract smoke test — only for app/ that this repository owns. Skipped with `runtime: false`,
+  // e.g. when validating files that came off the network: importing them would run them here, with everything this process can reach.
+  if (options.runtime !== false && files.includes(indexRel) && importsOk && !cycle) {
     const tempDir = mkdtempSync(join(tmpdir(), "fabric-validate-"));
     try {
       writeFileSync(join(tempDir, "package.json"), JSON.stringify({ type: "module" }));
