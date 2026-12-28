@@ -1,9 +1,9 @@
 // The kernel's front door: which address does what, and with which headers. /_fabric and everything below it is the kernel's, and
 // never reaches the app, so no published code can hide the way to fix the site. Everything else is the app's.
-import { accountStep, humanClaimCode, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
-import { frameSideband, isUuid, parsePktLines, pktLine, readBody, Refused, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
+import { accountStep, cookieTicket, humanClaimCode, parseScopes, passkeysFor, relatedOrigins, resolveVisitorAgent, takeTicket, TICKET, userOf } from "./accounts.ts";
+import { decodePath, frameSideband, isUuid, parsePktLines, pktLine, readBody, readBytes, Refused, sameTag, senderOf, sha256, smartRefsAdvertisement } from "./core.ts";
 import { contributorMcp, mcp } from "./mcp.ts";
-import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, voicePage } from "./pages.ts";
+import { accountPage, adminPage, changePage, changesPage, escape, forkPage, forksPage, keyPage, page, pairPage, PROTOCOL, reportsPage, runPage, signInPage, tryPage, versionPage, voicePage } from "./pages.ts";
 import { addAgent, adoptOwnerAccount, isOwnerAccount, listAgents, listOwnerAccountIds, listOwnerPasskeys, ownerPasskeyStep, removeAgent, removeOwnerAccount, signInMode, signInState, signInStep, signOut, whoIs } from "./sign-in.ts";
 import { askForReports, cspReports, endpoint, readReports, reportScript, saysNo, scrub } from "./reports.ts";
 import { SOURCE } from "./source.ts";
@@ -26,7 +26,7 @@ export default {
       if (url.pathname === "/_fabric" || url.pathname.startsWith("/_fabric/")) return await watched(await fabric(request, env, url, store), request, env, url, store);
       // `git clone https://<this site>` asks for this first. Git follows, and takes everything else from there too.
       if (url.pathname === "/info/refs" && url.searchParams.get("service") === "git-upload-pack") return Response.redirect(`${url.origin}/_fabric/git/info/refs${url.search}`, 302);
-      if (url.pathname === "/git-upload-pack" && request.method === "POST") return gitUploadPack(request, store);
+      if (url.pathname === "/git-upload-pack" && request.method === "POST") return await gitUploadPack(request, store);
       if (url.pathname === "/.well-known/webauthn") { const related = relatedOrigins(env); if (related) return Response.json(related, { headers: { ...open, "cache-control": "public, max-age=300" } }); }
       const live = await runApp(request, env, url, store);
       if (url.pathname === "/llms.txt" && live.status === 404) return plain(`# ${url.host}\n\n> This site publishes its own source over Fabric. Anyone can read it, fork it and send a change back, over HTTP.\n\n${await help(url, env, store)}`);
@@ -45,18 +45,17 @@ export default {
 
 // --- The app and its forks ---
 
-// The app sees a request without cookies, authorization or an address. `user` is who has an account here, if they are signed in.
-function forApp(request: Request, path: string, user: User | null = null): Request {
+// The app sees a request without cookies, authorization or an address. The store adds who has an account here, if they are signed in.
+function forApp(request: Request, path: string): Request {
   const url = new URL(request.url), headers = new Headers();
   for (const name of ["accept", "accept-language", "content-type"]) if (request.headers.has(name)) headers.set(name, request.headers.get(name)!);
-  if (user) headers.set("fabric-user", encodeURIComponent(JSON.stringify(user)));
   return new Request(new URL(path + url.search, url.origin), { method: request.method === "HEAD" ? "GET" : request.method, headers, body: request.body, redirect: "manual" });
 }
 
 // `base` is where this copy of the app starts, for the addresses in its pages. `reports` is where its pages send what goes wrong, if they do.
 function fromApp(response: Response, { base, csp, banner = "", ticket = "", reports }: { base: string; csp: string | null; banner?: string; ticket?: string; reports: string | null }): Response {
   const headers = new Headers(response.headers);
-  for (const name of [...headers.keys()]) if (/^(set-cookie|clear-site-data|service-worker-allowed|strict-transport-security|content-security-policy|content-security-policy-report-only|access-control-.*|link|refresh|report-to|reporting-endpoints|nel|document-policy.*)$/.test(name)) headers.delete(name);
+  for (const name of [...headers.keys()]) if (/^(set-cookie|clear-site-data|service-worker-allowed|strict-transport-security|content-security-policy|content-security-policy-report-only|access-control-.*|link|refresh|report-to|reporting-endpoints|nel|document-policy.*|www-authenticate|proxy-authenticate|alt-svc|set-login|(secure|sec)-session-.*)$/.test(name)) headers.delete(name);
   if (csp) headers.set("content-security-policy", csp);
   headers.set("x-content-type-options", "nosniff");
   headers.set("access-control-allow-origin", "*"); // A sandboxed page has an origin of its own, so its fetch() calls need this.
@@ -88,11 +87,10 @@ const preflight = () => new Response(null, { status: 204, headers: { "access-con
 async function runApp(request: Request, env: Env, url: URL, store: Store): Promise<Response> {
   if (request.method === "OPTIONS") return preflight();
   // The cookie is enough to look, since another site can't see the answer. To change something, the ticket has to be there too.
-  const looking = /^(GET|HEAD)$/.test(request.method), taken = await takeTicket(request), known = looking ? await userOf(request, store) : null;
-  const user = taken.ticket ? await store.sessionUser(taken.ticket) : (known?.user ?? null);
+  const looking = /^(GET|HEAD)$/.test(request.method), taken = await takeTicket(request), ticket = taken.ticket ?? (looking ? await cookieTicket(request) : null);
   try {
-    const { response, version } = await store.runLive(forApp(taken.request, url.pathname, user));
-    return fromApp(response, { base: "/", csp: env.APP_SANDBOX === "off" ? null : SANDBOX, ticket: taken.ticket && user ? taken.ticket : (known?.ticket ?? ""), reports: reportsTo(request, env, url, "app", version) });
+    const { response, version, known } = await store.runLive(forApp(taken.request, url.pathname), ticket);
+    return fromApp(response, { base: "/", csp: env.APP_SANDBOX === "off" ? null : SANDBOX, ticket: known ? ticket! : "", reports: reportsTo(request, env, url, "app", version) });
   } catch (error) {
     console.error("The app stopped", error);
     return page("Down", `<h1>This app isn't working</h1><p>If it's yours, <a href="/_fabric/admin">undo the last version</a>.</p>`, { status: 500 });
@@ -106,7 +104,8 @@ async function runFork(request: Request, env: Env, url: URL, store: Store, id: s
   const base = `/_fabric/forks/${id}/`;
   if (!rest) return Response.redirect(new URL(base, url).href, 308);
   let response: Response | null;
-  try { response = await store.runFork(id, forApp(request, rest)); } catch (error) {
+  // A form in the live app can point here, and then holds the visitor's ticket. A fork never gets it.
+  try { response = await store.runFork(id, forApp((await takeTicket(request)).request, rest)); } catch (error) {
     console.error(`Fork ${id} stopped`, error);
     return page("Fork stopped", `<h1>Fork ${escape(id.slice(0, 8))} stopped</h1><p>Its code failed. The live app is separate, and still works.</p>`, { status: 500 });
   }
@@ -151,6 +150,8 @@ Pair with a human account (so forks, PRs, and inbox messages carry verified attr
   2. Send verifyUrl to your human. They sign in with a passkey at ${at}/account, approve your request, and relay back a CONF-XXXXXX code.
   3. POST ${at}/agents/confirm with {"agentId", "code"} -> returns a Bearer token (fsk_agent_...).
 Send the token as Authorization: Bearer <token> on POST /_fabric/forks, /_fabric/pull-requests, /_fabric/inbox, and /_fabric/mcp. GET ${at}/agents/whoami verifies who you act for.
+
+See its history: ${at}/versions lists the versions. ${at}/versions/<number> has what one changed and the app as it was then, and ${at}/try#version=<number> runs it in a browser.
 
 Offer a change: POST to ${at}/pull-requests, in plain words or as JSON: {"note": "what and why, and who you are", "base": ${id}, "changes": [{"path": "app/index.js", "old": "text that is in the file exactly once", "new": "what replaces it"}]}. Leave out \`old\` to write a whole file. Make \`new\` null to delete one. Everyone can read what you send. The answer has a \`statusUrl\` that only you get. GET it to see what came of it, and under \`starterKit.reports\` what went wrong where it ran and how fast it was. POST the same JSON to it to replace your change.
 
@@ -293,8 +294,8 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       return Response.json(Object.fromEntries(entries), { headers: open });
     }
     if (sub.startsWith("/source/")) {
-      const filePath = decodeURIComponent(sub.slice("/source/".length));
-      return Object.hasOwn(pull.app, filePath) ? plain(pull.app[filePath]) : missing();
+      const filePath = decodePath(sub.slice("/source/".length));
+      return filePath !== null && Object.hasOwn(pull.app, filePath) ? plain(pull.app[filePath]) : missing();
     }
     return missing();
   }
@@ -327,7 +328,7 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       app: `${url.origin}/`, version: String(id), protocol: PROTOCOL, source: `/_fabric/source/${id}`, data: `/_fabric/data/${id}`,
       pullRequests: "/_fabric/pull-requests", inbox: "/_fabric/inbox", fork: "/_fabric/fork", help: text,
       starterKit: {
-        git: "/_fabric/git", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
+        git: "/_fabric/git", versions: "/_fabric/versions", try: "/_fabric/try", forks: "/_fabric/forks", reports: "/_fabric/reports",
         account: "/_fabric/account", mcp: "/_fabric/mcp", agents: "/_fabric/agents/register", agentClaim: "/_fabric/agents/claim",
         agentPair: "/_fabric/agents/pair", skill: "/_fabric/source/live/skills/fabric/SKILL.md", agentsMd: "/_fabric/source/live/AGENTS.md",
         requireAccountToPublish: requireAccountToPublish(env),
@@ -335,10 +336,17 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     }, { headers: vary }) : plain(text, 200, vary);
   }
 
+  if (area === "versions" && get) {
+    if (!first) return Response.json(await store.versions(), { headers: open });
+    const version = /^\d{1,9}$/.test(first) && !rest ? await store.version(Number(first)) : null;
+    if (!version) return missing();
+    return wants(request, "text/html") ? versionPage(version, (await store.live()).id) : Response.json(version, { headers: { ...open, vary: "accept" } });
+  }
+
   if (area === "source" && get && first) {
-    const live = (await store.live()).id, id = first === "live" ? live : Number(first);
+    const id = first === "live" ? (await store.live()).id : Number(first);
     if (!rest) { const files = await store.source(id); return files ? Response.json(files, { headers: open }) : missing(); }
-    const text = await store.file(id, decodeURIComponent(rest));
+    const name = decodePath(rest), text = name === null ? null : await store.file(id, name);
     return text === null ? missing() : plain(text); // Never as a page: its scripts would run on this site.
   }
   if (area === "data" && get) return new Response(await store.share(), { headers: { ...open, "content-type": "application/json" } });
@@ -400,8 +408,10 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
       return Response.json({ id: pull.id, status: pull.status, version: pull.version && String(pull.version), ...(pull.answer && { answer: pull.answer }), running: pull.running, url: at, starterKit: { reports: await store.health(`fork-${pull.id}`) } }, { headers });
     }
     if (!isUuid(first)) return missing();
-    const pull = await store.pull(first);
-    return pull ? Response.json({ ...pull, ...(pull.app ? { gitUrl: `${url.origin}/_fabric/git/forks/${pull.id}` } : {}) }, { headers: open }) : missing();
+    const found = await store.pullUnless(first, request.headers.get("if-none-match") ?? "");
+    if (!found) return missing();
+    const { tag, pull } = found, headers = { ...open, etag: tag, "cache-control": "no-cache" };
+    return pull ? Response.json({ ...pull, ...(pull.app ? { gitUrl: `${url.origin}/_fabric/git/forks/${pull.id}` } : {}) }, { headers }) : new Response(null, { status: 304, headers });
   }
   if (area === "changes" && get) {
     if (!first) return changesPage(await store.pulls(), await store.versions());
@@ -445,9 +455,17 @@ async function fabric(request: Request, env: Env, url: URL, store: Store): Promi
     // Forks run in this one page. The policy gives it an origin of its own and no network, also when it's opened by itself.
     if (type === "text/html") headers.set("content-security-policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; font-src data:; media-src data:; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
     if (type === "image/svg+xml") headers.set("content-security-policy", "default-src 'none'; sandbox");
-    return new Response(text, { headers });
+    // The browser asks each time, so that a deploy shows at once, and gets the file only when it is another one.
+    const tag = await tagOf(first, text);
+    headers.set("etag", tag);
+    return sameTag(request, tag) ? new Response(null, { status: 304, headers }) : new Response(text, { headers });
   }
   return missing();
+}
+const tags = new Map<string, string>(); // The files come with the deploy, so each is hashed once.
+async function tagOf(name: string, text: string): Promise<string> {
+  if (!tags.has(name)) tags.set(name, `"${(await sha256(text)).slice(0, 32)}"`);
+  return tags.get(name)!;
 }
 
 // The kernel's own pages report too. A fork's page has all this already, and fork.html may not use the network.
@@ -487,10 +505,9 @@ function asOffer(text: string): { note: string; base?: number; changes?: unknown
 
 // Git Smart HTTP (read-only upload-pack) + Dumb HTTP fallback. No push.
 async function gitUploadPack(request: Request, store: Store): Promise<Response> {
-  const raw = new Uint8Array(await request.arrayBuffer());
-  if (raw.length > 262_144) throw new Refused(413, "Request too large");
+  const raw = await readBytes(request.body, 262_144);
   const bytes = (request.headers.get("content-encoding") ?? "").toLowerCase() === "gzip"
-    ? new Uint8Array(await new Response(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    ? await readBytes(new Response(raw).body!.pipeThrough(new DecompressionStream("gzip")), 1_048_576).catch((error) => { throw error instanceof Refused ? error : new Refused(400, "That isn't gzip"); })
     : raw;
   const lines = parsePktLines(bytes);
   const wants: string[] = [];
@@ -511,6 +528,7 @@ async function gitUploadPack(request: Request, store: Store): Promise<Response> 
   }
   if (!wants.length) return plain("Missing want\n", 400);
   const { common, pack } = await store.gitPack(wants, haves);
+  if (!pack) return plain("This history is too long for one clone. Take it from the repository that this site is deployed from\n", 413);
   const prefix = pktLine(common ? `ACK ${common}\n` : "NAK\n");
   const bodyPack = useSideband64k ? frameSideband(pack, 65515) : useSideband ? frameSideband(pack, 995) : pack;
   const out = new Uint8Array(prefix.length + bodyPack.length);
@@ -709,7 +727,7 @@ async function admin(request: Request, env: Env, url: URL, store: Store, action:
 
   if (!post) {
     if (action) return missing();
-    const [pulls, forks] = await Promise.all((await Promise.all([store.pulls(), store.pulls("fork")])).map((some) => Promise.all(some.slice(0, 30).map(async ({ id }) => (await store.pull(id))!))));
+    const [pulls, forks] = await Promise.all([store.reviews("pull"), store.reviews("fork")]);
     const ownerPasskeys = access ? [] : await listOwnerPasskeys(store, who.userId);
     const ownerAccountIds = access ? [] : await listOwnerAccountIds(store);
     const legacyAccountCount = legacyRpID ? await store.legacyPasskeyAccountCount(url.hostname.toLowerCase()) : 0;

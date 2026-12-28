@@ -273,15 +273,32 @@ export function frameSideband(pack: Uint8Array, chunkSize: number): Uint8Array {
   return concatBytes(parts);
 }
 
-// An address counts as one sender. For IPv6 that is the network, since one person has all of it.
-export const senderOf = (ip: string | null) => (ip ?? "local").split(":").slice(0, 4).join(":");
+// An address counts as one sender. For IPv6 that is the network, its first 64 bits, since one person has all of it. `::` stands for as
+// many zeros as are missing, so it is written out first: otherwise 2001:db8::1 and 2001:db8::2 would be two senders.
+export function senderOf(ip: string | null): string {
+  if (!ip?.includes(":")) return ip ?? "local";
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return mapped[1];
+  const [head, tail] = ip.toLowerCase().split("::"), start = head ? head.split(":") : [], end = tail ? tail.split(":") : [];
+  const whole = tail === undefined ? start : [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill("0"), ...end];
+  return whole.slice(0, 4).map((part) => part.replace(/^0+(?=.)/, "")).join(":");
+}
 
-export async function readBody(request: Request, most: number): Promise<string> {
+// Stops at the limit instead of after it, whatever the sender said about the length. That matters most for what unpacks: a small body
+// can hold gigabytes of zeros.
+export async function readBytes(body: ReadableStream<Uint8Array> | null, most: number): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let size = 0;
-  for await (const part of (request.body ?? []) as AsyncIterable<Uint8Array>) {
+  for await (const part of (body ?? []) as AsyncIterable<Uint8Array>) {
     if ((size += part.length) > most) throw new Refused(413, `That's more than ${Math.floor(most / 1024)} KB`);
     parts.push(part);
   }
-  return new Blob(parts).text();
+  return concatBytes(parts);
 }
+export const readBody = async (request: Request, most: number): Promise<string> => decoder.decode(await readBytes(request.body, most));
+
+// A path from an address, or null when its % signs mean nothing.
+export function decodePath(text: string): string | null { try { return decodeURIComponent(text); } catch { return null; } }
+
+// Cloudflare marks a tag as weak when it compresses the answer, so both forms count.
+export const sameTag = (request: Request, tag: string) => (request.headers.get("if-none-match") ?? "").split(",").some((one) => one.trim().replace(/^W\//, "") === tag);
