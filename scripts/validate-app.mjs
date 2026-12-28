@@ -7,9 +7,9 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { stripJsonc } from "./jsonc.mjs";
+import { isMain, SECRET_PATH_RE } from "./shared.mjs";
 
 const BIGGEST_FILE = 500_000;
-const SECRET_NAME_RE = /(^|\/)(\.env(\.(?!example$|sample$|template$).*)?|\.dev\.vars(\.(?!example$|sample$|template$).*)?|\.npmrc|id_rsa(\..*)?)$|\.(pem|key)$/i;
 const UNCOMPILED_RE = /\.(ts|tsx|jsx|mjs|cjs)$/i;
 
 const stripComments = (src) => src
@@ -81,7 +81,7 @@ export async function validateApp(options = {}) {
   const fileTexts = new Map();
   let allText = true, allSized = true, noSecrets = true, noUncompiled = true;
   for (const rel of files) {
-    if (SECRET_NAME_RE.test(rel)) { noSecrets = false; record("FAIL", `No secret-looking file: ${rel}`, "remove secrets from app/"); }
+    if (SECRET_PATH_RE.test(rel)) { noSecrets = false; record("FAIL", `No secret-looking file: ${rel}`, "remove secrets from app/"); }
     if (UNCOMPILED_RE.test(rel)) { noUncompiled = false; record("FAIL", `Plain .js module only: ${rel}`, "app/ runs uncompiled in workers and browsers"); }
     const bytes = readFileSync(join(appDir, rel));
     if (bytes.length > BIGGEST_FILE) { allSized = false; record("FAIL", `File within 500 KB limit: ${rel}`, `${bytes.length} bytes`); }
@@ -312,8 +312,7 @@ export const formatReport = (report) => {
   return lines.join("\n");
 };
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
-if (isMain) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith("--")));
   const positional = args.filter((a) => !a.startsWith("--"));
