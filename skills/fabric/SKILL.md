@@ -58,8 +58,9 @@ Choose the lowest-trust option that fits the request:
 - **Persistent or shared site:** Clone `https://github.com/PaulKinlan/fabric-starter-kit` (or `git clone https://<site> my-site`), change `name` in `wrangler.jsonc` and `package.json`, clear `PASSKEY_HOME` and `ADDRESSES`, and replace `app/`.
 
 Core `app/` contract (see `AGENTS.md` in `fabric-starter-kit` for full details):
-- Export `{ fetch(request, { store, user, mine }), share({ store }), seed(data, { store }) }` from `app/index.js` (plus `about` and `forget` when accounts are used).
+- Export `{ fetch(request, { store, user, mine, tell }), share({ store }), seed(data, { store }) }` from `app/index.js` (plus `about` and `forget` when accounts are used).
 - Use only the async `store` (`get`, `put`, `delete`, `list(prefix)`) and `mine` (private per-user data; never store roles or permissions in `mine`). No external network, secrets, or Node modules.
+- For live updates call `tell(topic, data)` in `fetch` and `fabric.listen(topic, heard, opened)` in the page (already there, no import). Don't poll. Anyone can listen to any topic, so tell only what is public; refetch in `opened`.
 - Keep `share()` strictly public JSON; omit names, emails, and private IDs.
 - Use relative URLs (`href="style.css"`, `action="plant"`, `location: "./"`), plain `.js` ES modules with explicit relative paths, no circular imports, and a `<head>` on every HTML page.
 - No cookies, `localStorage`, or root-scope service workers in `app/`.

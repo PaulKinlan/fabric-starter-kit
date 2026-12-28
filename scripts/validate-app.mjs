@@ -239,7 +239,8 @@ export async function validateApp(options = {}) {
       if (must(hasFetch, "app/index.js default-exports { fetch }", "missing default export fetch()")) {
         const store = createMemoryStore();
         const mine = createMemoryStore();
-        const anonRes = await app.fetch(new Request("https://validate.invalid/"), { store, user: null, mine: null });
+        const tell = () => {}; // Nobody listens here.
+        const anonRes = await app.fetch(new Request("https://validate.invalid/"), { store, user: null, mine: null, tell });
         const anonHtml = await anonRes.clone().text();
         must(anonRes instanceof Response && anonRes.status < 500, "Anonymous GET / returns a healthy Response", `status ${anonRes?.status}`);
         if (/html/i.test(anonRes.headers.get("content-type") ?? "")) {
@@ -247,7 +248,7 @@ export async function validateApp(options = {}) {
         }
 
         const testUser = { id: "00000000-0000-4000-8000-000000000001", name: "Test <User>" };
-        const userRes = await app.fetch(new Request("https://validate.invalid/"), { store, user: testUser, mine });
+        const userRes = await app.fetch(new Request("https://validate.invalid/"), { store, user: testUser, mine, tell });
         const userHtml = await userRes.clone().text();
         must(userRes instanceof Response && userRes.status < 500, "Signed-in GET / returns a healthy Response", `status ${userRes?.status}`);
         if (/html/i.test(userRes.headers.get("content-type") ?? "")) {
