@@ -89,8 +89,9 @@ const agentIn = async () => {
 };
 
 // A visitor's account of their own: a passkey, a session, and a name no other test used.
+// Creation is limited to twenty a day from one network, so each comes from its own.
 let visitors = 0;
-const visitor = (name = `Vic ${++visitors} ${randomBytes(4).toString("hex")}`) => makeAccount(name);
+const visitor = (name) => makeAccount(name ?? `Vic ${visitors + 1} ${randomBytes(4).toString("hex")}`, undefined, `10.0.0.${++visitors}`);
 
 // A file as it is live now, and a whole-file replacement published onto the live version,
 // so it applies whatever ran before. Returns the version it made, for undo. The owner's
