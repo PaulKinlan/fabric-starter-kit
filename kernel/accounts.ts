@@ -7,7 +7,7 @@
 // - The owner's sign-in is separate, in sign-in.ts. An account here can't do what the owner can.
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from "@simplewebauthn/server";
 import { isOwnerAccount, listOwnerAccountIds, ownerPasskey, removeOwnerAccount, usedOwnerPasskey } from "./sign-in.ts";
-import { readBody, Refused, senderOf, sha256 } from "./core.ts";
+import { readBody, readBytes, Refused, senderOf, sha256 } from "./core.ts";
 import { browserOf } from "./reports.ts";
 import type { Env, Kernel, ResolvedVisitorAgent, User } from "./store.ts";
 
@@ -66,7 +66,10 @@ export async function startAccountSession(accountId: string, url: URL, store: St
   return cookie(secret, url, MONTH / 1000);
 }
 
-// For the account page, and for what the app shows. It is no proof that this site's own page sent the request.
+// The ticket that the cookie stands for. Nobody has looked yet whether it is a session.
+export async function cookieTicket(request: Request): Promise<string | null> { const secret = cookieOf(request); return secret ? ticketOf(secret) : null; }
+
+// For the account page. It is no proof that this site's own page sent the request.
 export async function userOf(request: Request, store: Store): Promise<{ user: User; ticket: string } | null> {
   const secret = cookieOf(request);
   if (!secret) return null;
@@ -78,10 +81,10 @@ export async function userOf(request: Request, store: Store): Promise<{ user: Us
 export async function takeTicket(request: Request): Promise<{ request: Request; ticket: string | null }> {
   const sent = request.headers.get(TICKET), type = request.headers.get("content-type") ?? "";
   if (sent || !request.body || !/^(application\/x-www-form-urlencoded|multipart\/form-data)\b/i.test(type)) return { request, ticket: sent };
-  if (Number(request.headers.get("content-length") ?? 0) > 10_000_000) throw new Refused(413, "A form can hold up to 10 MB");
   const headers = new Headers(request.headers), again = (body: BodyInit) => new Request(request.url, { method: request.method, headers, body, redirect: "manual" });
   if (/^multipart/i.test(type)) {
-    const form = await request.formData(), ticket = form.get(TICKET);
+    const bytes = await readBytes(request.body, 10_000_000);
+    const form = await new Response(bytes, { headers: { "content-type": type } }).formData().catch(() => { throw new Refused(400, "That form can't be read"); }), ticket = form.get(TICKET);
     form.delete(TICKET);
     headers.delete("content-type"); // It names the boundary of the old body.
     return { request: again(form), ticket: typeof ticket === "string" ? ticket : null };
@@ -97,9 +100,9 @@ export async function accountStep(step: string, request: Request, env: Env, stor
   const url = new URL(request.url), at = passkeysFor(url, env), sender = senderOf(request.headers.get("cf-connecting-ip"));
   const json = (value: unknown, headers: HeadersInit = {}) => Response.json(value, { headers: { "cache-control": "no-store", ...headers } });
   const who = await userOf(request, store), me = () => { if (!who) throw new Refused(401, "Sign in first"); return who; };
-  const remember = async (value: object) => { const id = random(); await store.putSetting(`account-challenge:${id}`, JSON.stringify({ ...value, until: Date.now() + MINUTES })); return id; };
+  const remember = async (value: object) => { const id = random(); await store.putChallenge(`account:${id}`, JSON.stringify({ ...value, until: Date.now() + MINUTES }), Date.now() + MINUTES); return id; };
   const recall = async <T>(id: unknown) => {
-    const kept = JSON.parse((await store.takeSetting(`account-challenge:${String(id)}`)) ?? "null") as (T & { until: number }) | null;
+    const kept = JSON.parse((await store.takeChallenge(`account:${String(id)}`)) ?? "null") as (T & { until: number }) | null;
     if (!kept || kept.until < Date.now()) throw new Refused(400, "That took too long. Start again");
     return kept;
   };
@@ -136,13 +139,14 @@ export async function accountStep(step: string, request: Request, env: Env, stor
     return kept.adding ? json(saved) : start(kept.account, { rpId: expectedRPID });
   }
   if (step === "options") {
+    if (!(await store.tryLimit("account-options", sender, 300, Infinity))) throw new Refused(429, "Too many tries. Wait a day");
     const input = await body();
     const chosenRpID = input.mode === "legacy" && at.legacyRpID ? at.legacyRpID : at.rpID;
     const options = await generateAuthenticationOptions({ rpID: chosenRpID, allowCredentials: [], userVerification: "preferred" });
     return json({ options, id: await remember({ challenge: options.challenge, rpID: chosenRpID }) });
   }
   if (step === "check") {
-    if (!(await store.tryLimit("account-check", sender, 100, 20_000))) throw new Refused(429, "Too many tries. Wait a day");
+    if (!(await store.tryLimit("account-check", sender, 100, Infinity))) throw new Refused(429, "Too many tries. Wait a day");
     const { id, response } = await body(), kept = await recall<{ challenge: string; rpID?: string }>(id), credId = String(response?.id);
     const expectedRPID = kept.rpID || at.rpID;
     const passkey = await store.passkey(credId), fromOwner = await ownerPasskey(store, credId);

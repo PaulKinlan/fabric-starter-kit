@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
-import { SOURCE, STARTER_APP_HASH } from "./source.ts";
+import { SOURCE, SOURCE_HASH, STARTER_APP_HASH } from "./source.ts";
 
 export interface Env {
   KERNEL: DurableObjectNamespace<Kernel>;
@@ -48,6 +48,7 @@ export interface AccountActivity {
   recentForks: { id: string; revision: string | null; note: string; kind: "fork" | "pull"; at: number; agentName: string | null }[];
 }
 export interface ResolvedVisitorAgent { agentId: string; agentName: string; scopes: string[]; accountId: string; accountName: string }
+export interface VersionDetail extends Version { diff: Record<string, string>; app: Record<string, string> }
 export interface Outcome { status: number; body: string }
 
 const schema = `
@@ -67,7 +68,11 @@ const schema = `
   CREATE TABLE IF NOT EXISTS visitor_agents (id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, at INTEGER NOT NULL, last_used INTEGER, last_action TEXT, last_action_at INTEGER, revoked INTEGER);
   CREATE INDEX IF NOT EXISTS visitor_agents_by_account ON visitor_agents (account, revoked);
   CREATE TABLE IF NOT EXISTS tries (what TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS tries_by_time ON tries (what, at);
+  DROP INDEX IF EXISTS tries_by_time;
+  CREATE INDEX IF NOT EXISTS tries_by_sender ON tries (what, sender);
+  CREATE INDEX IF NOT EXISTS tries_by_age ON tries (at);
+  CREATE TABLE IF NOT EXISTS challenges (key TEXT PRIMARY KEY, value TEXT NOT NULL, until INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS challenges_by_age ON challenges (until);
   CREATE TABLE IF NOT EXISTS problems (key TEXT PRIMARY KEY, place TEXT NOT NULL, type TEXT NOT NULL, message TEXT NOT NULL, stack TEXT NOT NULL, page TEXT NOT NULL, browser TEXT NOT NULL,
     first_version INTEGER NOT NULL, last_version INTEGER NOT NULL, count INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS problems_by_time ON problems (place, last);
@@ -133,7 +138,7 @@ export class App extends DurableObject {
 type AppStub = Fetcher & { share(): Promise<string>; seed(data: string): Promise<void>; take(user: User): Promise<string>; bring(user: User, data: string): Promise<number>; forget(user: User): Promise<void> };
 
 const DAY = 86_400_000, KEEP = 30 * DAY;
-const biggestFile = 500_000;
+const biggestFile = 500_000, MOST_OBJECTS = 20_000;
 
 export class Kernel extends DurableObject<Env> {
   private running = new Map<string, string>(); // facet -> the code it has
@@ -161,6 +166,7 @@ export class Kernel extends DurableObject<Env> {
       ensureCol("messages", "is_reply", "INTEGER");
       this.rows("CREATE INDEX IF NOT EXISTS messages_by_fork ON messages (fork_id, id)");
       ensureCol("visitor_agent_claims", "requested_account", "TEXT");
+      ensureCol("visitor_agent_claims", "wrong", "INTEGER NOT NULL DEFAULT 0");
       ensureCol("visitor_agents", "last_action", "TEXT");
       ensureCol("visitor_agents", "last_action_at", "INTEGER");
       ensureCol("account_passkeys", "label", "TEXT NOT NULL DEFAULT ''");
@@ -171,6 +177,13 @@ export class Kernel extends DurableObject<Env> {
         this.rows("UPDATE pulls SET public_id = ? WHERE id = ?", crypto.randomUUID(), row.id);
       }
       this.rows("CREATE UNIQUE INDEX IF NOT EXISTS pulls_by_public_id ON pulls (public_id)");
+      this.rows("CREATE INDEX IF NOT EXISTS pulls_by_account ON pulls (account_id, id)");
+      this.rows("CREATE INDEX IF NOT EXISTS pulls_by_kind ON pulls (kind, id)");
+      // Sign-ins that nobody finished used to stay here for good. They have a table of their own now, and go after minutes.
+      if (!ctx.storage.kv.get("challenges-moved")) {
+        for (const prefix of ["sign-in:challenge:", "sign-in:account-challenge:", "sign-in:owner-pk-challenge:"]) for (const [key] of [...ctx.storage.kv.list({ prefix, limit: 10_000 })]) ctx.storage.kv.delete(key);
+        ctx.storage.kv.put("challenges-moved", true);
+      }
       await this.takeDeploy();
     });
   }
@@ -180,12 +193,15 @@ export class Kernel extends DurableObject<Env> {
   // A deploy brings the app until someone changes it here, and after that only the files outside app/. Nobody's published work is
   // overwritten: what is live has to be exactly the app that a deploy brought last.
   private async takeDeploy() {
+    // This object starts again many times between two deploys, and most starts bring nothing new.
+    if (this.ctx.storage.kv.get("deployed-source") === SOURCE_HASH && this.liveOrNone()) return;
     const live = this.liveOrNone(), last = live && (this.ctx.storage.kv.get<string>("deployed-app") ?? (await codeOf(this.filesOf(1))));
     const ours = !live || (await codeOf(this.filesOf(live.id))) === last;
     const files: Files = ours ? {} : Object.fromEntries(Object.entries(this.filesOf(live.id)).filter(([path]) => inApp(path)));
     for (const [path, body] of Object.entries(SOURCE)) if (ours || !inApp(path)) files[path] = await this.keep(body);
     if (ours) this.ctx.storage.kv.put("deployed-app", await codeOf(files));
     if (!live || (await revisionOf(files)) !== (await revisionOf(this.filesOf(live.id)))) await this.add(files, live?.id ?? null, live ? "Deployed" : "The first version", "deploy");
+    this.ctx.storage.kv.put("deployed-source", SOURCE_HASH);
   }
 
   // --- Source and versions ---
@@ -194,14 +210,35 @@ export class Kernel extends DurableObject<Env> {
   live(): Version { return this.liveOrNone(); }
   async isStockStarterApp(): Promise<boolean> {
     const live = this.liveOrNone();
-    return Boolean(live && (await codeOf(this.filesOf(live.id))) === STARTER_APP_HASH);
+    return Boolean(live && (await this.codeOfVersion(live.id)) === STARTER_APP_HASH);
   }
   versions(): Version[] { return this.rows("SELECT id, note, by, at, commit_id FROM versions ORDER BY id DESC LIMIT 200"); }
 
-  private filesOf(id: number): Files {
+  // A version never changes once it is written, so what was read or worked out about one stays true. Every request to the app asks.
+  private known = new Map<number, { files: Files; code?: string }>();
+  private knownVersion(id: number) {
+    const had = this.known.get(id);
+    if (had) return had;
     const [row] = this.rows<{ files: string }>("SELECT files FROM versions WHERE id = ?", id);
     if (!row) throw new Refused(404, `There is no version ${id}`);
-    return JSON.parse(row.files);
+    if (this.known.size >= 50) this.known.delete(this.known.keys().next().value!);
+    const fresh = { files: Object.freeze(JSON.parse(row.files)) as Files };
+    this.known.set(id, fresh);
+    return fresh;
+  }
+  private filesOf(id: number): Files { return this.knownVersion(id).files; }
+  private async codeOfVersion(id: number): Promise<string> { const known: { files: Files; code?: string } = this.knownVersion(id); return known.code ??= await codeOf(known.files); }
+
+  // One version: what it changed, and the app as it was then.
+  version(id: number): VersionDetail | null {
+    const [row] = this.rows<Version>("SELECT id, note, by, at, commit_id FROM versions WHERE id = ?", id);
+    if (!row) return null;
+    const files = this.filesOf(id), before = id > 1 ? this.filesOf(id - 1) : files;
+    return { ...row, diff: this.diffOf(before, files), app: this.appText(files) };
+  }
+  private diffOf(before: Files, after: Files): Record<string, string> {
+    const read = (side: Files, path: string) => (Object.hasOwn(side, path) ? this.text(side[path]) : null);
+    return Object.fromEntries(differing(before, after).map((path) => [path, diffText(read(before, path), read(after, path))]));
   }
   private text(hash: string): string { return this.rows<{ body: string }>("SELECT body FROM files WHERE hash = ?", hash)[0].body; }
 
@@ -308,7 +345,23 @@ export class Kernel extends DurableObject<Env> {
       .sort((a, b) => (a.name < b.name ? -1 : 1));
     return { headId: commitId, refs };
   }
-  async gitPack(wants: string[], haves: string[]): Promise<{ common: string | null; pack: Uint8Array }> {
+  // A commit's name covers all that is in it, so a whole clone of one is the same bytes each time. Many people clone the same one.
+  private packs = new Map<string, Promise<{ common: string | null; pack: Uint8Array | null }>>();
+  // The pack is null when the history is too long for one answer. Half of it would look like a damaged repository.
+  gitPack(wants: string[], haves: string[]): Promise<{ common: string | null; pack: Uint8Array | null }> {
+    const key = [...new Set(wants)].sort().join(" ");
+    if (haves.length || wants.length > 256) return this.makePack(wants, haves);
+    const had = this.packs.get(key);
+    if (had) return had;
+    const made = this.makePack(wants, haves);
+    this.packs.set(key, made);
+    if (this.packs.size > 4) this.packs.delete(this.packs.keys().next().value!);
+    // Only what is worth keeping: a real answer, and not one that fills the memory.
+    const drop = () => { if (this.packs.get(key) === made) this.packs.delete(key); };
+    made.then(({ pack }) => { if (!pack || pack.length < 100 || pack.length > 4_000_000) drop(); }, drop);
+    return made;
+  }
+  private async makePack(wants: string[], haves: string[]): Promise<{ common: string | null; pack: Uint8Array | null }> {
     const shaRe = /^[0-9a-f]{40}$/;
     const cleanWants = [...new Set(wants.filter((s) => shaRe.test(s)))].slice(0, 256);
     const cleanHaves = [...new Set(haves.filter((s) => shaRe.test(s)))].slice(0, 256);
@@ -321,7 +374,7 @@ export class Kernel extends DurableObject<Env> {
       const seen = new Set<string>();
       const out: { type: "commit" | "tree" | "blob"; body: Uint8Array }[] = [];
       const queue = [...starts];
-      while (queue.length && seen.size < 5000) {
+      while (queue.length && seen.size < MOST_OBJECTS) {
         const id = queue.pop()!;
         if (seen.has(id) || skip?.has(id)) continue;
         const obj = await loadObject(id);
@@ -331,14 +384,15 @@ export class Kernel extends DurableObject<Env> {
         if (obj.type === "commit") queue.push(...parseCommitRefs(obj.body));
         else if (obj.type === "tree") queue.push(...parseTreeRefs(obj.body));
       }
-      return { seen, out };
+      return { seen, out, cut: queue.some((id) => !seen.has(id) && !skip?.has(id)) };
     };
     let common: string | null = null;
     for (const h of cleanHaves) {
       if (this.gitObject(h)) { common = h; break; }
     }
     const exclude = cleanHaves.length ? (await walk(cleanHaves, null)).seen : null;
-    const { out } = await walk(cleanWants, exclude);
+    const { out, cut } = await walk(cleanWants, exclude);
+    if (cut) return { common, pack: null };
     return { common, pack: await buildPackfile(out) };
   }
   private async ensurePullCommit(row: PullRow): Promise<string | null> {
@@ -411,12 +465,20 @@ export class Kernel extends DurableObject<Env> {
   pull(id: string): (Pull & { diff: Record<string, string>; app: Record<string, string> | null }) | null {
     let row: PullRow;
     try { row = this.pullRow(id); } catch { return null; }
-    const before = this.filesOf(row.base), after = row.files ? (JSON.parse(row.files) as Files) : before, read = (side: Files, path: string) => (Object.hasOwn(side, path) ? this.text(side[path]) : null);
-    return {
-      ...this.shown(row),
-      diff: Object.fromEntries(differing(before, after).map((path) => [path, diffText(read(before, path), read(after, path))])),
-      app: row.files ? this.appText(after) : null,
-    };
+    const before = this.filesOf(row.base), after = row.files ? (JSON.parse(row.files) as Files) : before;
+    return { ...this.shown(row), diff: this.diffOf(before, after), app: row.files ? this.appText(after) : null };
+  }
+  // The same, for a page that asks every few seconds. `tag` covers all that can change, so nothing is read or compared when it's the same.
+  async pullUnless(id: string, had: string): Promise<{ tag: string; pull: ReturnType<Kernel["pull"]> } | null> {
+    let row: PullRow;
+    try { row = this.pullRow(id); } catch { return null; }
+    const { files: _, token: _token, seeded: _seeded, commit_id: _commit, ...rest } = row, tag = `"${(await sha256(JSON.stringify(rest))).slice(0, 32)}"`;
+    return { tag, pull: had.includes(tag) ? null : this.pull(id) };
+  }
+  // For the owner page: many at once, without the whole app of each.
+  reviews(kind: Pull["kind"], most = 30): (Pull & { diff: Record<string, string> })[] {
+    return this.rows<PullRow>("SELECT * FROM pulls WHERE kind = ? ORDER BY status = 'open' DESC, id DESC LIMIT ?", kind, most)
+      .map((row) => { const before = this.filesOf(row.base); return { ...this.shown(row), diff: row.files ? this.diffOf(before, JSON.parse(row.files)) : {} }; });
   }
 
   private appText(files: Files) { return Object.fromEntries(Object.keys(files).filter(inApp).map((path) => [path, this.text(files[path])])); }
@@ -509,12 +571,18 @@ export class Kernel extends DurableObject<Env> {
   private drop(name: string) { this.running.delete(name); this.ctx.facets.delete(name); }
 
   private async liveFacet() {
-    const files = this.filesOf(this.live().id);
-    return this.facet("live", files, await codeOf(files), { cpuMs: 100, subRequests: 10 });
-  }
-  async runLive(request: Request): Promise<{ response: Response; version: number }> {
     const { id } = this.live();
-    return { response: await this.answered("app", id, request, async () => (await this.liveFacet()).fetch(request)), version: id };
+    return this.facet("live", this.filesOf(id), await this.codeOfVersion(id), { cpuMs: 100, subRequests: 10 });
+  }
+  // `ticket` is looked up here and not before, since each question to this object can be a trip around the world.
+  async runLive(request: Request, ticket: string | null): Promise<{ response: Response; version: number; known: boolean }> {
+    const { id } = this.live(), user = ticket ? this.sessionUser(ticket) : null;
+    if (user) {
+      const headers = new Headers(request.headers);
+      headers.set("fabric-user", encodeURIComponent(JSON.stringify(user)));
+      request = new Request(request, { headers });
+    }
+    return { response: await this.answered("app", id, request, async () => (await this.liveFacet()).fetch(request)), version: id, known: Boolean(user) };
   }
 
   // Counts how long the app takes, and keeps what it logged and how it failed. A failure goes on to whoever asked.
@@ -575,6 +643,7 @@ export class Kernel extends DurableObject<Env> {
   ask(body: string, sender: string, conversation?: string, actor?: Actor | null, forkId?: string): Promise<Outcome> {
     return outcome(async () => {
       if (!body.trim()) throw new Refused(400, "Write something");
+      if (body.length > 20_000) throw new Refused(413, "A message can be up to 20 KB");
       if (forkId) this.pullRow(forkId);
       if (conversation && !this.rows("SELECT 1 FROM messages WHERE conversation = ? AND COALESCE(fork_id, '') = ?", conversation, forkId ?? "").length) throw new Refused(404, "No such conversation");
       this.limit("inbox", sender, actor ? 60 : 20, 400);
@@ -800,7 +869,12 @@ export class Kernel extends DurableObject<Env> {
       );
       if (!row || row.until < Date.now()) throw new Refused(404, "That pairing request expired or does not exist");
       if (row.status !== "approved" || !row.account || !row.code_hash) throw new Refused(403, "Ask your human to approve the link first");
-      if (row.code_hash !== codeHash) throw new Refused(403, "That confirmation code does not match");
+      if (row.code_hash !== codeHash) {
+        // The code is short enough for a person to read out, so it has to be too few tries to guess.
+        this.rows("UPDATE visitor_agent_claims SET wrong = wrong + 1 WHERE id = ?", claimId);
+        this.rows("DELETE FROM visitor_agent_claims WHERE id = ? AND wrong >= 5", claimId);
+        throw new Refused(403, "That confirmation code does not match. After 5 wrong ones, pair again");
+      }
       const [acct] = this.rows<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE id = ?", row.account);
       if (!acct) throw new Refused(404, "That account no longer exists");
       const [{ n }] = this.rows<{ n: number }>("SELECT count(*) AS n FROM visitor_agents WHERE account = ? AND revoked IS NULL", acct.id);
@@ -857,7 +931,12 @@ export class Kernel extends DurableObject<Env> {
       accountId,
     );
     const liveVersion = this.live().id;
-    const waitingForkInbox = this.forkInbox(accountId).filter((t) => t.waiting).length;
+    // The last message of each conversation says whether it waits. Pages ask this every 3 seconds, so it doesn't read the messages.
+    const [{ n: waitingForkInbox }] = this.rows<{ n: number }>(
+      `SELECT count(*) AS n FROM (SELECT max(m.id) AS last FROM pulls p JOIN messages m ON m.fork_id = p.public_id WHERE p.account_id = ? GROUP BY m.conversation)
+       JOIN messages ON messages.id = last WHERE COALESCE(is_reply, by != 'sender') = 0`,
+      accountId,
+    );
     return { now, liveVersion, waitingForkInbox, pendingClaims, issuedClaims, agents, recentForks };
   }
   revokeVisitorAgent(accountId: string, agentId: string): Promise<Outcome> {
@@ -948,15 +1027,34 @@ export class Kernel extends DurableObject<Env> {
         this.rows("DELETE FROM problems WHERE place = ?1 AND key NOT IN (SELECT key FROM problems WHERE place = ?1 ORDER BY last DESC LIMIT 200)", place);
       }
       const day = Math.floor(now / DAY);
-      for (const [metric, value] of speed) this.rows("INSERT INTO speed VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1", place, version, metric, day, stepOf(metric, value));
-      if (speed.length && this.cleaned !== day) { this.cleaned = day; this.rows("DELETE FROM speed WHERE day < ?", Math.floor(old / DAY)); }
+      for (const [metric, value] of speed) {
+        const key = JSON.stringify([place, version, metric, day, stepOf(metric, value)]);
+        this.timings.set(key, (this.timings.get(key) ?? 0) + 1);
+      }
+      if (this.timings.size >= 500) this.keepTimings();
+      else if (this.timings.size) this.keeping ??= setTimeout(() => this.keepTimings(), 5000);
     } catch (error) { console.error("report", error); }
+  }
+  // Every answer of the app has a time. Writing each one would make every visitor wait for the disk, so they are counted here first and
+  // written together. If this object stops in between, a few seconds of counts are lost, and nothing else.
+  private timings = new Map<string, number>();
+  private keeping: ReturnType<typeof setTimeout> | undefined;
+  private keepTimings() {
+    clearTimeout(this.keeping ?? null);
+    this.keeping = undefined;
+    const counted = [...this.timings], today = Math.floor(Date.now() / DAY);
+    this.timings.clear();
+    try {
+      for (const [key, n] of counted) this.rows("INSERT INTO speed VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET n = n + excluded.n", ...(JSON.parse(key) as SqlStorageValue[]), n);
+      if (this.cleaned !== today) { this.cleaned = today; this.rows("DELETE FROM speed WHERE day < ?", today - KEEP / DAY); }
+    } catch (error) { console.error("timings", error); }
   }
   private cleaned = 0;
   private closed = new Set<string>(); // A page that closed says so seconds before the next one asks, so memory is enough.
 
   // Of one place, or of all.
   health(place?: string): Health {
+    this.keepTimings();
     const only = place ? "WHERE place = ?" : "", args = place ? [place] : [], after = Date.now() - KEEP;
     const problems = this.rows<ProblemGroup>(`SELECT key, place, type, message, stack, page, browser, first_version AS firstVersion, last_version AS lastVersion, count, first, last FROM problems ${only} ORDER BY last DESC LIMIT 200`, ...args).filter(({ last }) => last > after);
     const groups = new Map<string, { place: string; version: number; metric: string; steps: { step: number; n: number }[] }>();
@@ -986,6 +1084,12 @@ export class Kernel extends DurableObject<Env> {
     this.rows("INSERT INTO tries VALUES (?, ?, ?)", what, sender, Date.now());
   }
   tryLimit(what: string, sender: string, each: number, all: number): boolean { try { this.limit(what, sender, each, all); return true; } catch { return false; } }
+  // What a passkey has to sign. It works once and for minutes, and old ones go here, since most strangers never finish.
+  putChallenge(key: string, value: string, until: number) {
+    this.rows("DELETE FROM challenges WHERE until < ?", Date.now());
+    this.rows("INSERT INTO challenges VALUES (?, ?, ?)", key, value, until);
+  }
+  takeChallenge(key: string): string | null { return this.rows<{ value: string }>("DELETE FROM challenges WHERE key = ? RETURNING value", key)[0]?.value ?? null; }
   async getSetting(key: string): Promise<string | null> { return (await this.ctx.storage.get<string>(`sign-in:${key}`)) ?? null; }
   async putSetting(key: string, value: string) { await this.ctx.storage.put(`sign-in:${key}`, value); }
   // Gives a value once, for challenges.

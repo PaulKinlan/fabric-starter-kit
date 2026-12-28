@@ -46,7 +46,8 @@ Then:
 4. Open `/_fabric/admin` and make yourself the owner, with the setup code and a passkey.
 5. Run the pull request as a fork, look at it, then merge it. The live site changes at once.
 6. Undo it.
-7. `git clone https://<your site>`. The history of the site is there, with your merge in it.
+7. Open `/_fabric/changes` and pick an old version. See what it changed, and run it in your browser.
+8. `git clone https://<your site>`. The history of the site is there, with your merge in it.
 
 ## Accounts & paired agents
 

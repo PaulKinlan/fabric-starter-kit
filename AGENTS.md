@@ -156,8 +156,11 @@ Each of these comes from a mistake or an attack that was found on a real Fabric 
 10. **Block service workers.** One that covers `/` could answer for `/_fabric`.
 11. **Show hidden characters in diffs,** such as those that turn text around. Escape everything else.
 12. **Publish a list of files, never a folder as it is.** `scripts/bundle-source.mjs` has the list. Check that no secret is in it.
-13. **Limit what one address and all addresses can send in a day.** Count an IPv6 network as one address.
+13. **Limit what one address and all addresses can send in a day.** Count an IPv6 network as one address, and write out its `::` first. But never let strangers use up a limit that the owner needs to sign in.
 14. **Don't turn on branch previews for the kernel.** They run a branch's code with the kernel's bindings.
+15. **Count bytes while you read and while you unpack,** and stop at the limit. A few KB of gzip can hold gigabytes.
+16. **A short code that a person reads out ends after a few wrong tries.** Otherwise a program can try them all.
+17. **A page that uses the microphone waits for a press.** Any site can open it in a window, and a browser that said yes once doesn't ask again.
 
 ## How this repository does it
 
@@ -208,6 +211,7 @@ Before you write anything, ask the person three things. Do they have a Cloudflar
   ```
 
   The last line lists what is left to solve by hand, often `README.md` or `wrangler.jsonc`. Read what changed in `wrangler.jsonc`, since a new setting or a new default can change who may do what. Then `npm install`, step 5 above, commit and deploy. `kit` is the address you cloned from. A clone from GitHub and one from a site have different histories, so stay with the one you started from.
+- **To see what an earlier version did**, open `/_fabric/versions/<number>`: what it changed, and a button that runs it in the browser with today's public data. `/_fabric/versions` lists them as JSON. From there the old code can be sent as a pull request, which brings it back without losing the history in between.
 - **After a merge**, look at `read_health` once people have used the new version.
 - **When the app is broken**: undo at `/_fabric/admin`.
 - **When the kernel is broken**: `npx wrangler rollback`. The versions of the app are in the database, and stay.

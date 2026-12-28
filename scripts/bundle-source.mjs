@@ -41,7 +41,8 @@ const starterEntries = readdirSync("app", { recursive: true, withFileTypes: true
   .sort()
   .map((path) => [path, sha256(readFileSync(path, "utf8"))]);
 const starterAppHash = sha256(JSON.stringify(starterEntries));
-const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const STARTER_APP_HASH = ${JSON.stringify(starterAppHash)};\nexport const SOURCE: Record<string, string> = ${JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`;
+const text = JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1);
+const made = `// Made by scripts/bundle-source.mjs. Don't edit.\nexport const STARTER_APP_HASH = ${JSON.stringify(starterAppHash)};\n// Names everything below, so that a start with the same source has nothing to compare.\nexport const SOURCE_HASH = ${JSON.stringify(sha256(text))};\nexport const SOURCE: Record<string, string> = ${text};\n`;
 let before = "";
 try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}
 if (before !== made) writeFileSync("kernel/source.ts", made); // Writing it anyway would restart `wrangler dev` forever.

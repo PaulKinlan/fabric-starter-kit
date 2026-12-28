@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { checkSite } from "../scripts/check-site.mjs";
 
 const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
@@ -207,6 +208,43 @@ test("undo takes back one version and keeps the ones after it", async () => {
   assert.match(await (await get("/_fabric/source/live/app/style.css")).text(), /min-height: 200px/);
   execFileSync("git", ["-C", join(folder, "clone"), "pull", "-q", "--ff-only"]);
   assert.match(readFileSync(join(folder, "clone/app/style.css"), "utf8"), /200px/);
+});
+
+test("anyone can open an old version, see what it changed and run it", async () => {
+  const list = await (await get("/_fabric/versions")).json(), now = await live();
+  assert.equal(list[0].id, now);
+  const second = await (await get("/_fabric/versions/2")).json(), files = await (await get("/_fabric/source/2")).json();
+  assert.equal(second.id, 2);
+  assert.ok(Object.keys(second.diff).length > 0);
+  for (const [path, text] of Object.entries(second.app)) assert.equal(sha(text).toString("hex"), files[path], path);
+  assert.ok(Object.keys(second.app).every((path) => path.startsWith("app/")));
+  const page = await get("/_fabric/versions/2", { accept: "text/html" });
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(await page.text(), /\/_fabric\/try#version=2/);
+  for (const none of ["0", "-1", "1.5", "x", String(now + 1), "2/more"]) assert.equal((await get(`/_fabric/versions/${none}`)).status, 404, none);
+});
+
+test("a page that asks again gets nothing when nothing changed", async () => {
+  const css = await get("/_fabric/browser/style.css");
+  assert.equal((await get("/_fabric/browser/style.css", { "if-none-match": `W/${css.headers.get("etag")}` })).status, 304);
+  assert.equal((await get("/_fabric/browser/try.js", { "if-none-match": css.headers.get("etag") })).status, 200);
+
+  const { id } = JSON.parse((await tool("make_fork", { note: "Asked for", base: 1, changes: heading("<h1>A shared garden</h1>", "<h1>Asked for</h1>") })).text), at = `/_fabric/pull-requests/${id}`;
+  const first = await get(at);
+  assert.ok((await first.json()).app["app/index.js"]);
+  assert.equal((await get(at, { "if-none-match": first.headers.get("etag") })).status, 304);
+  await owner("pull", { id, action: "stop" });
+  const second = await get(at, { "if-none-match": first.headers.get("etag") });
+  assert.equal((await second.json()).running, false, "it stopped, so the answer is another one");
+  await owner("pull", { id, action: "close", answer: "No" });
+  assert.equal((await get(at, { "if-none-match": second.headers.get("etag") })).status, 200);
+});
+
+test("a request can't make the site unpack or read without end", async () => {
+  assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", headers: { "content-encoding": "gzip" }, body: gzipSync(Buffer.alloc(30_000_000)) })).status, 413);
+  assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", headers: { "content-encoding": "gzip" }, body: "not gzip" })).status, 400);
+  assert.equal((await fetch(`${site}/git-upload-pack`, { method: "POST", body: Buffer.alloc(300_000, "0") })).status, 413);
+  for (const path of ["/_fabric/source/live/%E0%A4%A", "/_fabric/source/live/%"]) assert.equal((await get(path)).status, 404, path);
 });
 
 test("the inbox carries a conversation", async () => {
@@ -446,6 +484,22 @@ test("a visitor can pair an agent via cds-for-agents handshake and revoke it", a
   // Revoking immediately invalidates the token.
   assert.equal((await accountPost("agent-revoke", { agentId: paired.agentId }, { cookie: account })).status, 200);
   assert.equal((await get("/_fabric/agents/whoami", { authorization: `Bearer ${paired.token}` })).status, 401);
+});
+
+test("a confirmation code can't be guessed: five wrong ones end it", async () => {
+  const json = { "content-type": "application/json" }, reg = await (await post("/_fabric/agents/register", { name: "guesser" }, json)).json();
+  const { code: right } = await (await accountPost("agent-approve", { claimId: reg.agentId }, { cookie: account })).json();
+  const guess = (code) => post("/_fabric/agents/confirm", { agentId: reg.agentId, code }, json);
+  for (let i = 0; i < 5; i++) assert.equal((await guess(right === "CONF-000000" ? "CONF-000001" : "CONF-000000")).status, 403);
+  assert.equal((await guess(right)).status, 404, "also the right one, afterwards");
+});
+
+test("a fork that runs here never gets a visitor's ticket, and can't ask for a password", async () => {
+  const code = `export default { async fetch(request) { return new Response(request.method + " " + await request.text(), { status: 401, headers: { "www-authenticate": "Basic realm=x" } }); } };`;
+  const { id } = JSON.parse((await tool("make_fork", { note: "Echo", base: 1, changes: [{ path: "app/index.js", new: code }] })).text);
+  const ticket = await form(account), answer = await post(`/_fabric/forks/${id}/`, new URLSearchParams({ "fabric-ticket": ticket, plant: "rose" }));
+  assert.equal(await answer.text(), "POST plant=rose");
+  assert.equal(answer.headers.get("www-authenticate"), null);
 });
 
 test("human-issued one-time claim code pairs an agent straight from /_fabric/account", async () => {

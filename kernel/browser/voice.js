@@ -108,4 +108,8 @@ addEventListener("beforeunload", () => {
   send({ state: "ended", finalText, interimText: "" });
 });
 
-start();
+// Any site can open this window, and a browser that was allowed the microphone once doesn't ask again. So it never starts by itself:
+// otherwise a page elsewhere could open it and listen.
+setState("ready", "Press Start microphone. What you say goes to the page that opened this window.");
+if (!SpeechRec) start();
+else toggleBtn?.focus();
