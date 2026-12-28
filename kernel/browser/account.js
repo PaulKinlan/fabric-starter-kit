@@ -385,7 +385,7 @@ if (promptVoiceBtn && promptWant && SpeechRec) {
   promptVoiceBtn.hidden = false;
   promptVoiceBtn.addEventListener("click", () => {
     if (promptVoiceActive && promptVoiceRec) {
-      try { promptVoiceRec.stop(); } catch {}
+      try { promptVoiceRec.stop(); } catch { /* stopping twice throws */ }
       return;
     }
     const existing = promptWant.value.trimEnd();
@@ -615,7 +615,7 @@ if (liveBox) {
     try {
       const res = await fetch("/_fabric/account/activity", { headers: { accept: "application/json" } });
       if (res.ok) renderLive(await res.json());
-    } catch {}
+    } catch { /* offline, or the page is closed; the next poll tries again */ }
     finally { polling = false; }
   };
 

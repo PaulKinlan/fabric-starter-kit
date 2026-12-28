@@ -347,7 +347,7 @@ addEventListener("message", ({ source, data }) => {
   if (data === "ready") run();
   else if (typeof data?.problem === "string") stopped(data.problem);
 });
-frame.src = frame.src; // It may have loaded before this script listened.
+frame.src = frame.src; // eslint-disable-line no-self-assign -- it may have loaded before this script listened, and setting src again starts it over.
 
 // Auto-refresh preview when the agent updates the currently viewed fork (stops once the user edits code locally).
 let forkPollBusy = false;
@@ -369,7 +369,7 @@ const pollVisitedFork = async () => {
       run();
       say("Updated by agent — preview refreshed.");
     }
-  } catch {}
+  } catch { /* the fetch can fail; the next poll tries again */ }
   finally { forkPollBusy = false; }
 };
 setInterval(pollVisitedFork, 4000);

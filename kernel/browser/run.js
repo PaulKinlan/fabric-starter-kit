@@ -47,7 +47,7 @@ const writeDraft = async (draft) => {
       tx.onerror = () => reject(tx.error);
     });
     if (savedEl) savedEl.textContent = "Saved locally";
-  } catch {}
+  } catch { /* no IndexedDB, or the write failed; the draft just stays unsaved */ }
 };
 
 const deleteDraft = async () => {
@@ -60,7 +60,7 @@ const deleteDraft = async () => {
       tx.onerror = () => resolve();
     });
     if (savedEl) savedEl.textContent = "Draft cleared";
-  } catch {}
+  } catch { /* nothing to clear if this fails */ }
 };
 
 const fetchJson = async (path) => {
@@ -111,7 +111,7 @@ seedData = live.data;
 currentFiles = change.app;
 currentRevision = change.revision ?? "";
 if (change.note) document.title = change.note.trim().split("\n")[0].slice(0, 120);
-frame.src = frame.src;
+frame.src = frame.src; // eslint-disable-line no-self-assign -- setting src again restarts the frame, which may have loaded before this script listened.
 if (frameReady) bootFrame();
 
 // Poll for agent updates to this fork while keeping local IndexedDB draft state intact.
@@ -127,7 +127,7 @@ const checkUpdate = async () => {
       if (savedEl) savedEl.textContent = "Updated by agent";
       await bootFrame();
     }
-  } catch {}
+  } catch { /* the fetch can fail; the next check in five seconds tries again */ }
   finally { busy = false; }
 };
 setInterval(checkUpdate, 5000);

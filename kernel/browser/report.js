@@ -24,7 +24,7 @@
   // A crash ends all scripts, and Chrome doesn't report it for a sandboxed page. But a tab keeps its name. So the name says "open" while
   // someone looks at the page, and a next page in the same tab that still finds it knows that this one never closed.
   const mark = "fabric-open ", visit = Math.random().toString(36).slice(2), ours = () => self === top && (name === "" || name.startsWith(mark));
-  const open = (yes) => { if (ours()) name = yes ? `${mark}${visit} ${location.pathname}` : ""; };
+  const open = (yes) => { if (ours()) window.name = yes ? `${mark}${visit} ${location.pathname}` : ""; };
   if (ours() && name && !document.wasDiscarded) {
     const [, before, path] = name.split(" ");
     // A reload can be quicker than the name. The server then has heard from the page before, and drops this.

@@ -56,7 +56,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const text = JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1);
 const made = `// Made by scripts/bundle-source.mjs. Don't edit.\n// Names everything below, so that a start with the same source has nothing to compare.\nexport const SOURCE_HASH = ${JSON.stringify(sha256(text))};\nexport const SOURCE: Record<string, string> = ${text};\n`;
 let before = "";
-try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}
+try { before = readFileSync("kernel/source.ts", "utf8"); } catch { /* a clean checkout has no kernel/source.ts yet */ }
 if (before !== made) { // Writing it anyway would restart `wrangler dev` forever.
   // In one step, because tests and other servers may be reading it.
   const next = `kernel/source.ts.${process.pid}`;

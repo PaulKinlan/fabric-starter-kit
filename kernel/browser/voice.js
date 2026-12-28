@@ -15,7 +15,7 @@ let interimText = "";
 let closing = false;
 
 const send = (payload) => {
-  try { window.opener?.postMessage({ type: "fabric-voice", ...payload }, "*"); } catch {}
+  try { window.opener?.postMessage({ type: "fabric-voice", ...payload }, "*"); } catch { /* the opener is gone; nobody is listening */ }
 };
 
 const render = () => {
@@ -34,7 +34,7 @@ const setState = (state, message = "", error = "") => {
 const stop = (closeAfter = false) => {
   closing = closeAfter;
   if (rec && running) {
-    try { rec.stop(); } catch {}
+    try { rec.stop(); } catch { /* stopping twice throws */ }
   } else if (closeAfter) {
     send({ state: "ended", finalText, interimText });
     window.close();
@@ -104,7 +104,7 @@ addEventListener("message", (event) => {
   if (event.data?.type === "fabric-voice-stop") stop(true);
 });
 addEventListener("beforeunload", () => {
-  try { rec?.abort(); } catch {}
+  try { rec?.abort(); } catch { /* the page is closing; aborting can throw */ }
   send({ state: "ended", finalText, interimText: "" });
 });
 

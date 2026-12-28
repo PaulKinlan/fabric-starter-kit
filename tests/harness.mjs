@@ -24,7 +24,7 @@ async function start({ vars = {}, app = "examples/garden", folder = mkdtempSync(
   let said = "", ended = null;
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (part) => { said = (said + part).slice(-4000); });
   server.on("exit", (status, signal) => { ended = signal ?? status; });
-  const stop = () => { if (ended === null) try { process.kill(-server.pid); } catch {} };
+  const stop = () => { if (ended === null) try { process.kill(-server.pid); } catch { /* the server has already left */ } };
   process.once("exit", stop); // A test that fails early leaves no server behind.
   for (const end = Date.now() + 90_000; Date.now() < end && ended === null;) {
     if (await fetch(`${site}/_fabric`, { signal: AbortSignal.timeout(5000) }).then((answer) => answer.ok, () => false)) return { site, port, folder, stop, ...visitor(site) };

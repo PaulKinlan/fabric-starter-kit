@@ -38,6 +38,6 @@ test("the skill's front matter is YAML that an installer can read", () => {
   for (const line of head.trim().split("\n")) {
     const value = line.slice(line.indexOf(": ") + 2);
     if (/^'/.test(value)) assert.match(value, /^'(?:[^']|'')*'$/, line);
-    else assert.doesNotMatch(value, /: | #|^[\[\]{}&*!|>"%@`]/, line);
+    else assert.doesNotMatch(value, /: | #|^[[\]{}&*!|>"%@`]/, line);
   }
 });
