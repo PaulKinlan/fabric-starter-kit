@@ -1,23 +1,32 @@
 // The first page of a new site. It is blank on purpose: it says how to get an app here, and the app then takes its place.
 // AGENTS.md has the rules for this folder. examples/garden/ is a small app that uses all of them.
+// @ts-check
 import page from "./page.html";
 import style from "./style.css";
 import script from "./copy.txt";
 import favicon from "./favicon.svg";
 import manifest from "./manifest.webmanifest";
 
+/** What the app serves besides its page: the file's text, and the type to serve it as. @type {Record<string, [string, string]>} */
 const files = {
   "/style.css": [style, "text/css; charset=utf-8"],
   "/copy.js": [script, "text/javascript; charset=utf-8"],
   "/favicon.svg": [favicon, "image/svg+xml; charset=utf-8"],
   "/manifest.webmanifest": [manifest, "application/manifest+json; charset=utf-8"],
 };
+/** @param {unknown} value */
 const escape = (value) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export default {
+  /**
+   * Answers a request. The kernel hands the second argument: `user` is the visitor (see app-env.d.ts) or null, and there is
+   * nothing else to reach — no network, no secrets, no storage but what the kernel gives an app.
+   * @param {Request} request
+   * @param {{ user?: User | null }} env
+   */
   async fetch(request, { user: someone } = {}) {
     // A fork in a browser has a "You" that no account belongs to, so nothing here can make a code for it.
-    const user = /^[0-9a-f-]{36}$/.test(someone?.id) ? someone : null;
+    const user = /^[0-9a-f-]{36}$/.test(someone?.id ?? "") ? someone : null;
     const { origin, pathname } = new URL(request.url);
     if (pathname === "/favicon.ico") return Response.redirect(`${origin}/favicon.svg`, 302);
     if (Object.hasOwn(files, pathname)) return new Response(files[pathname][0], { headers: { "content-type": files[pathname][1] } });

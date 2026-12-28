@@ -1,5 +1,6 @@
 // Writes kernel/source.ts: every file of this repository, as text. A deployed Worker can't read its repository, and a Fabric site
 // has to publish the code that it runs. Wrangler runs this before each dev start and deploy, so it can't be forgotten.
+// @ts-check
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { stripJsonc } from "./jsonc.mjs";
@@ -14,7 +15,9 @@ const files = [];
 for (const entry of watch) {
   if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Error(`watch_dir entry ${entry} isn't a relative path inside this repository.`);
   let stats;
-  try { stats = statSync(entry); } catch {
+  try {
+    stats = statSync(entry);
+  } catch {
     throw new Error(`watch_dir lists ${entry}, but there is no such file or folder to publish.`);
   }
   if (stats.isDirectory()) {
@@ -25,13 +28,17 @@ for (const entry of watch) {
 // All of this becomes public. So a name that keys have stops the build, and what an editor or a system hides in a folder stays out.
 const secret = files.filter((path) => SECRET_PATH_RE.test(path));
 if (secret.length) throw new Error(`${secret.join(", ")} looks like a secret, and everything in these folders is published. Move it out of them.`);
+/** @param {string} path */
 const hidden = (path) => path.includes("/") && path.split("/").some((part) => part.startsWith("."));
 for (const path of files.filter(hidden)) console.warn(`${path} is hidden, so it isn't published`);
 
+/** What to publish, as a map from path to text. */
+/** @type {Record<string, string>} */
 const source = {};
 for (const path of files.filter((path) => path !== "kernel/source.ts" && !path.startsWith("kernel/source.ts.") && !hidden(path)).sort()) {
   if (path.startsWith("app/") && app !== "app") continue;
-  const bytes = readFileSync(path), text = bytes.toString("utf8");
+  const bytes = readFileSync(path),
+    text = bytes.toString("utf8");
   if (!Buffer.from(text).equals(bytes)) throw new Error(`${path} isn't text. The starter only publishes text.`);
   source[path] = text;
   if (app !== "app" && path.startsWith(`${app}/`)) source[`app${path.slice(app.length)}`] = text;
@@ -52,12 +59,18 @@ if (process.env.FORK_URL) {
     source[key] = val;
   }
 }
+/** @param {string} text */
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const text = JSON.stringify(Object.fromEntries(Object.entries(source).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1);
 const made = `// Made by scripts/bundle-source.mjs. Don't edit.\n// Names everything below, so that a start with the same source has nothing to compare.\nexport const SOURCE_HASH = ${JSON.stringify(sha256(text))};\nexport const SOURCE: Record<string, string> = ${text};\n`;
 let before = "";
-try { before = readFileSync("kernel/source.ts", "utf8"); } catch {}
-if (before !== made) { // Writing it anyway would restart `wrangler dev` forever.
+try {
+  before = readFileSync("kernel/source.ts", "utf8");
+} catch {
+  /* a clean checkout has no kernel/source.ts yet */
+}
+if (before !== made) {
+  // Writing it anyway would restart `wrangler dev` forever.
   // In one step, because tests and other servers may be reading it.
   const next = `kernel/source.ts.${process.pid}`;
   writeFileSync(next, made);

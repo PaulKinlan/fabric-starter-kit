@@ -1,109 +1,149 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="description" content="A blank Fabric page you can send your coding agent to fill, fork in your browser, or clone with Git.">
-  <meta name="theme-color" content="#2f3f9e" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#131a2b" media="(prefers-color-scheme: dark)">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="A blank page for an app">
-  <meta property="og:description" content="Send your coding agent here to fill it, fork it in your browser, or clone it with Git.">
-  <meta property="og:url" content="{{site}}/">
-  <meta name="twitter:card" content="summary">
-  <title>A blank page for an app</title>
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="copy.js"></script>
-</head>
-<body>
-  <canvas id="cloth" aria-hidden="true"></canvas>
-  <main data-signed-in="{{signed_in}}" data-site="{{site}}">
-    <h1>This page is blank. Send your agent here to fill it.</h1>
-    {{account_bar}}
-    <section id="agent-live" class="agent-live" aria-live="polite" hidden></section>
-    <form>
-      <label for="want">What do you want to make?</label>
-      <div class="want-wrap">
-        <textarea id="want" name="want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
-        <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" aria-label="Speak what you want to make" hidden>
-          <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/><path d="M8 22h8"/></svg>
-          <span class="voice-label">Speak</span>
-        </button>
-      </div>
-      <p id="voice-status" class="voice-status" role="status"></p>
-      <div class="note">
-        <label for="words">Give this to your agent</label>
-        <textarea id="words" name="words" rows="5" readonly>{{prompt}}</textarea>
-        <p><button type="submit">Copy</button> <output></output></p>
-        <p id="open">Or open it in</p>
-        <ul aria-labelledby="open">
-          <li><a href="https://antigravity.google/" data-words="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer">Antigravity</a></li>
-          <li><a href="https://chatgpt.com/" data-words="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a></li>
-          <li><a href="https://claude.ai/new" data-words="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a></li>
-          <li><a href="https://claude.ai/code" data-words="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer">Claude Code</a></li>
-          <li><a href="https://gemini.google.com/app" data-words="" target="_blank" rel="noopener noreferrer">Gemini (paste it there)</a></li>
-          <li><a href="https://www.perplexity.ai/search" data-words="q" target="_blank" rel="noopener noreferrer">Perplexity</a></li>
-        </ul>
-        <p class="hint">Each link copies the words too. Desktop apps try their app link first and fall back to the web if the app isn't installed. Browser-only agents that can't send HTTP POST or Bearer tokens can output a JSON bundle for <a href="/_fabric/try#import">Import JSON</a>.</p>
-      </div>
-    </form>
-    <h2>Fork, copy, or clone this site</h2>
-    <p>Try your own version in the browser with no account, browse community forks, or clone the whole site (app + kernel + history) with Git.</p>
-    <p class="fork-actions">
-      <a class="cta" href="/_fabric/try">Fork &amp; edit in browser</a>
-      <a class="cta quiet" href="/_fabric/try#import">Import agent JSON</a>
-      <a class="cta quiet" href="/_fabric/forks">Browse forks</a>
-      <a class="cta quiet" href="/_fabric/fork">Deploy options</a>
-    </p>
-    <div class="cmd-row">
-      <code id="clone-cmd">git clone {{site}} my-app</code>
-      <span class="copy-wrap">
-        <button type="button" class="copy-btn" command="--copy" commandfor="clone-cmd" aria-label="Copy git clone command">Copy</button>
-        <span class="copy-tip" role="status"></span>
-      </span>
-    </div>
-    <h2>Website, <code>AGENTS.md</code>, and Agent Skill — how they fit together</h2>
-    <div class="cards">
-      <article class="card">
-        <h3>1. This live website</h3>
-        <p>A self-hosted Fabric app, Git remote, and sandboxed fork runner. Agents discover everything at <a href="/_fabric"><code>/_fabric</code></a>.</p>
-      </article>
-      <article class="card">
-        <h3>2. <code>AGENTS.md</code></h3>
-        <p>The single site &amp; repo guide for the <code>app/</code> contract, sandboxing, and deploy steps.</p>
-        <p><a href="/_fabric/source/live/AGENTS.md">Read AGENTS.md</a></p>
-      </article>
-      <article class="card">
-        <h3>3. Fabric agent skill</h3>
-        <p>Reusable workflow for any workspace in Antigravity, Claude Code, Codex, Cursor, OpenCode, Pi, or Gemini CLI.</p>
-        <div class="cmd-row compact">
-          <code id="skill-cmd">npx skills add PaulKinlan/fabric-starter-kit@86fea15cf62d67838809d252408d5ee5efdd37ec</code>
-          <span class="copy-wrap">
-            <button type="button" class="copy-btn" command="--copy" commandfor="skill-cmd" aria-label="Copy skill install command">Copy</button>
-            <span class="copy-tip" role="status"></span>
-          </span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="A blank Fabric page you can send your coding agent to fill, fork in your browser, or clone with Git." />
+    <meta name="theme-color" content="#2f3f9e" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#131a2b" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="A blank page for an app" />
+    <meta property="og:description" content="Send your coding agent here to fill it, fork it in your browser, or clone it with Git." />
+    <meta property="og:url" content="{{site}}/" />
+    <meta name="twitter:card" content="summary" />
+    <title>A blank page for an app</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="copy.js"></script>
+  </head>
+  <body>
+    <canvas id="cloth" aria-hidden="true"></canvas>
+    <main data-signed-in="{{signed_in}}" data-site="{{site}}">
+      <h1>This page is blank. Send your agent here to fill it.</h1>
+      {{account_bar}}
+      <section id="agent-live" class="agent-live" aria-live="polite" hidden></section>
+      <form>
+        <label for="want">What do you want to make?</label>
+        <div class="want-wrap">
+          <textarea id="want" name="want" rows="1" autocomplete="off" placeholder="a packing list my family can share"></textarea>
+          <button type="button" id="voice-btn" class="voice-btn" aria-pressed="false" aria-label="Speak what you want to make" hidden>
+            <svg
+              class="mic-icon"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="9" y="2" width="6" height="12" rx="3" />
+              <path d="M5 10a7 7 0 0 0 14 0" />
+              <path d="M12 19v3" />
+              <path d="M8 22h8" />
+            </svg>
+            <span class="voice-label">Speak</span>
+          </button>
         </div>
-        <p><a href="/_fabric/source/live/skills/fabric/SKILL.md">Read SKILL.md</a></p>
-      </article>
-    </div>
-    <h2>Then what?</h2>
-    <ol>
-      <li><strong>You get a link.</strong> Your agent reads how this site works, writes your app and sends you an address where it runs. What people type there isn't kept.</li>
-      <li><strong>You pass it on.</strong> Anyone with the link can try your app, change it and make their own from it.</li>
-      <li><strong>You keep it.</strong> When you want it to last, your agent takes a copy of this whole site to your own server. It holds its own code and history, and others can send changes to you.</li>
-    </ol>
-    <p class="agent">Are you an agent? Everything you need is at <a href="/_fabric">{{site}}/_fabric</a>, as plain text: how to read this site's code, publish an app and send changes. No shell or HTTP POST? Use <a href="/_fabric/agents/pair">/_fabric/agents/pair</a> or hand the user a JSON bundle for <a href="/_fabric/try#import">/_fabric/try#import</a>.</p>
-  </main>
-  <footer>
-    <a href="/_fabric/fork">Fork / Clone</a>
-    <a href="/_fabric/try">Try in browser</a>
-    <a href="/_fabric/forks">Apps made from this one</a>
-    <a href="/_fabric/account">Your account</a>
-    <a href="/_fabric/source/live/AGENTS.md">AGENTS.md</a>
-    <a href="https://fabric.stevekrouse.com/protocol">The Fabric protocol</a>
-  </footer>
-</body>
+        <p id="voice-status" class="voice-status" role="status"></p>
+        <div class="note">
+          <label for="words">Give this to your agent</label>
+          <textarea id="words" name="words" rows="5" readonly>{{prompt}}</textarea>
+          <p><button type="submit">Copy</button> <output></output></p>
+          <p id="open">Or open it in</p>
+          <ul aria-labelledby="open">
+            <li>
+              <a href="https://antigravity.google/" data-words="" data-protocol="antigravity://open?prompt={q}" target="_blank" rel="noopener noreferrer"
+                >Antigravity</a
+              >
+            </li>
+            <li><a href="https://chatgpt.com/" data-words="q" data-protocol="codex://new?prompt={q}" target="_blank" rel="noopener noreferrer">ChatGPT</a></li>
+            <li>
+              <a href="https://claude.ai/new" data-words="q" data-protocol="claude://claude.ai/new?q={q}" target="_blank" rel="noopener noreferrer">Claude</a>
+            </li>
+            <li>
+              <a href="https://claude.ai/code" data-words="prompt" data-protocol="claude-cli://open?q={q}" target="_blank" rel="noopener noreferrer"
+                >Claude Code</a
+              >
+            </li>
+            <li><a href="https://gemini.google.com/app" data-words="" target="_blank" rel="noopener noreferrer">Gemini (paste it there)</a></li>
+            <li><a href="https://www.perplexity.ai/search" data-words="q" target="_blank" rel="noopener noreferrer">Perplexity</a></li>
+          </ul>
+          <p class="hint">
+            Each link copies the words too. Desktop apps try their app link first and fall back to the web if the app isn't installed. Browser-only agents that
+            can't send HTTP POST or Bearer tokens can output a JSON bundle for <a href="/_fabric/try#import">Import JSON</a>.
+          </p>
+        </div>
+      </form>
+      <h2>Fork, copy, or clone this site</h2>
+      <p>Try your own version in the browser with no account, browse community forks, or clone the whole site (app + kernel + history) with Git.</p>
+      <p class="fork-actions">
+        <a class="cta" href="/_fabric/try">Fork &amp; edit in browser</a>
+        <a class="cta quiet" href="/_fabric/try#import">Import agent JSON</a>
+        <a class="cta quiet" href="/_fabric/forks">Browse forks</a>
+        <a class="cta quiet" href="/_fabric/fork">Deploy options</a>
+      </p>
+      <div class="cmd-row">
+        <code id="clone-cmd">git clone {{site}} my-app</code>
+        <span class="copy-wrap">
+          <button type="button" class="copy-btn" command="--copy" commandfor="clone-cmd" aria-label="Copy git clone command">Copy</button>
+          <span class="copy-tip" role="status"></span>
+        </span>
+      </div>
+      <h2>Website, <code>AGENTS.md</code>, and Agent Skill — how they fit together</h2>
+      <div class="cards">
+        <article class="card">
+          <h3>1. This live website</h3>
+          <p>
+            A self-hosted Fabric app, Git remote, and sandboxed fork runner. Agents discover everything at <a href="/_fabric"><code>/_fabric</code></a
+            >.
+          </p>
+        </article>
+        <article class="card">
+          <h3>2. <code>AGENTS.md</code></h3>
+          <p>The single site &amp; repo guide for the <code>app/</code> contract, sandboxing, and deploy steps.</p>
+          <p><a href="/_fabric/source/live/AGENTS.md">Read AGENTS.md</a></p>
+        </article>
+        <article class="card">
+          <h3>3. Fabric agent skill</h3>
+          <p>Reusable workflow for any workspace in Antigravity, Claude Code, Codex, Cursor, OpenCode, Pi, or Gemini CLI.</p>
+          <div class="cmd-row compact">
+            <code id="skill-cmd">npx skills add PaulKinlan/fabric-starter-kit@86fea15cf62d67838809d252408d5ee5efdd37ec</code>
+            <span class="copy-wrap">
+              <button type="button" class="copy-btn" command="--copy" commandfor="skill-cmd" aria-label="Copy skill install command">Copy</button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </div>
+          <p><a href="/_fabric/source/live/skills/fabric/SKILL.md">Read SKILL.md</a></p>
+        </article>
+      </div>
+      <h2>Then what?</h2>
+      <ol>
+        <li>
+          <strong>You get a link.</strong> Your agent reads how this site works, writes your app and sends you an address where it runs. What people type there
+          isn't kept.
+        </li>
+        <li><strong>You pass it on.</strong> Anyone with the link can try your app, change it and make their own from it.</li>
+        <li>
+          <strong>You keep it.</strong> When you want it to last, your agent takes a copy of this whole site to your own server. It holds its own code and
+          history, and others can send changes to you.
+        </li>
+      </ol>
+      <p class="agent">
+        Are you an agent? Everything you need is at <a href="/_fabric">{{site}}/_fabric</a>, as plain text: how to read this site's code, publish an app and
+        send changes. No shell or HTTP POST? Use <a href="/_fabric/agents/pair">/_fabric/agents/pair</a> or hand the user a JSON bundle for
+        <a href="/_fabric/try#import">/_fabric/try#import</a>.
+      </p>
+    </main>
+    <footer>
+      <a href="/_fabric/fork">Fork / Clone</a>
+      <a href="/_fabric/try">Try in browser</a>
+      <a href="/_fabric/forks">Apps made from this one</a>
+      <a href="/_fabric/account">Your account</a>
+      <a href="/_fabric/source/live/AGENTS.md">AGENTS.md</a>
+      <a href="https://fabric.stevekrouse.com/protocol">The Fabric protocol</a>
+    </footer>
+  </body>
 </html>

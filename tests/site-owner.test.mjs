@@ -5,7 +5,9 @@ import { startSite } from "./harness.mjs";
 const app = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
 after(app.stop);
 const { get, post } = app;
-const admin = await app.setUp(), { cookie, key: ownerKey } = admin, owner = admin.form;
+const admin = await app.setUp(),
+  { cookie, key: ownerKey } = admin,
+  owner = admin.form;
 const agent = await app.makeAgent(admin);
 const tool = (name, args = {}, key = agent) => app.tool(name, args, key);
 
@@ -17,7 +19,8 @@ test("the owner's forms only work from the owner's page", async () => {
 test("the inbox carries a conversation", async () => {
   const fabricText = await (await get("/_fabric", { accept: "text/plain" })).text();
   assert.match(fabricText, /no webhook or email.*If-None-Match/i);
-  const sent = await post("/_fabric/inbox", "Is this <b>on</b>?"), at = new URL(sent.headers.get("location")).pathname;
+  const sent = await post("/_fabric/inbox", "Is this <b>on</b>?"),
+    at = new URL(sent.headers.get("location")).pathname;
   assert.equal(sent.status, 202);
   assert.match(await sent.text(), /If-None-Match/);
   assert.equal((await get(at)).status, 202);

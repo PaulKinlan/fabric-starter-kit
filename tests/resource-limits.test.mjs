@@ -43,7 +43,9 @@ test("a stalled publish times out without changing live or blocking the owner", 
 
 test("a hosted fork's 30s response deadline leaves the owner and live app available", async () => {
   const offered = await site.post("/_fabric/pull-requests", {
-    base: 1, note: "A stalled fork", changes: [{ path: "app/index.js", new: stalled }],
+    base: 1,
+    note: "A stalled fork",
+    changes: [{ path: "app/index.js", new: stalled }],
   });
   assert.equal(offered.status, 201);
   const { id } = await offered.json();
