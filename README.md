@@ -19,8 +19,10 @@ It gives you a link where the app runs, without an account. When you want to kee
 To give your coding agent the Fabric workflow in any workspace (not just inside this repo):
 
 ```sh
-npx skills add PaulKinlan/fabric-starter-kit
+npx skills add PaulKinlan/fabric-starter-kit@7da700030801ed452397539c8ed49ead15f1f69c
 ```
+
+The full commit SHA makes the install reproducible instead of following the default branch. Review a newer commit before updating it.
 
 The skill lives at [`skills/fabric/SKILL.md`](skills/fabric/SKILL.md). `AGENTS.md` stays the single repo-internal reference.
 
@@ -71,6 +73,14 @@ npx wrangler deploy --name my-app
 npm run claim -- https://my-app.<your-subdomain>.workers.dev/
 ```
 
+## Live updates
+
+An app can show what others do as it happens. The server code says `tell("plants")`, and every open page that called `fabric.listen("plants", …)` hears it, on the live site and in forks. Try the garden in two windows. "Rules for `app/`" in AGENTS.md has the details.
+
+## Hear about what is new
+
+On the owner page, under Notices, give the address of a webhook in Slack, Discord, Google Chat or anywhere else, or make a private feed. You hear that there is a new message, pull request or problem, without the words of whoever sent it.
+
 ## When something breaks
 
 Every app has this from the start, and every fork that runs on the site. The owner page shows errors, crashes, blocked requests and speed, for each version. Agents read the same with the tool `read_health`, and whoever made a fork gets theirs at the fork's private address. No names or network addresses are kept, and `/_fabric/reports` tells visitors what is and lets them say no. `REPORTS` in `wrangler.jsonc` turns it off.
@@ -79,17 +89,22 @@ Every app has this from the start, and every fork that runs on the site. The own
 
 `app/` lives in the site. A deploy brings it until someone changes the app on the site. From then on, change it there: a commit to `app/` here does nothing. Everything else lives in this repository, and changes with a deploy.
 
+Check a change to the kernel with `npm run typecheck`. It passes straight after `npm install`: it makes the type definitions and the source bundle that it needs itself.
+
 ## Check it
 
-Validate your local `app/` folder and `wrangler.jsonc` before deploying, or check any live Fabric site (read-only):
+Validate your local `app/` folder and `wrangler.jsonc` before deploying, check the kernel's TypeScript, or check any live Fabric site (read-only):
 
 ```sh
 npm run validate                                        # local app/ + repo safety checks
+npm run typecheck                                       # the kernel's TypeScript, on a clean checkout
 npm run validate:app -- examples/garden                 # validate any app folder
 npm run check -- https://example.com/                   # live site protocol & security checks
 npm run check -- https://example.com/ --all-files --json
-npx --yes github:PaulKinlan/fabric-starter-kit          # run via npx in any project
-npx --yes github:PaulKinlan/fabric-starter-kit https://example.com/
+npx --yes github:PaulKinlan/fabric-starter-kit#7da700030801ed452397539c8ed49ead15f1f69c # run via npx in any project
+npx --yes github:PaulKinlan/fabric-starter-kit#7da700030801ed452397539c8ed49ead15f1f69c https://example.com/
 ```
+
+These pinned commands run the commit above, not newer code from the default branch.
 
 `npm test` runs the whole site on an empty database, including validator tests.

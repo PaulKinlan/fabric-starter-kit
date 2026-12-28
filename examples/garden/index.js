@@ -1,7 +1,7 @@
 // The app. Everything in this folder is stored by the site itself: change it at /_fabric/try, or through a pull request.
 //
 // The rules that let the same code run live, in a fork on this server and in a fork inside a visitor's browser:
-// - Answer requests with fetch(request, { store }). Nothing else is available: no network, no secrets, no Node.
+// - Answer requests with fetch(request, { store, user, mine, tell }). Nothing else is available: no network, no secrets, no Node.
 // - Keep data in `store`: get(key), put(key, value), delete(key) and list(prefix), which gives [key, value] pairs. All are async.
 // - Write addresses without a leading slash. The kernel adds a <base> that points at where this copy starts.
 import page from "./page.html";
@@ -19,7 +19,8 @@ const plantsOf = async (store, user) => (await store.list("plant:")).filter(([, 
 
 export default {
   // `user` is { id, name } for someone who is signed in, and otherwise null. `mine` is a store that only they have.
-  async fetch(request, { store, user, mine }) {
+  // `tell` tells the pages that are open now, everywhere.
+  async fetch(request, { store, user, mine, tell }) {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/style.css") return new Response(style, { headers: { "content-type": "text/css" } });
@@ -30,6 +31,7 @@ export default {
       const plant = PLANTS[Math.floor(Math.random() * PLANTS.length)];
       await store.put(`plant:${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID().slice(0, 8)}`, user ? { plant, by: user } : plant);
       if (mine) await mine.put("last", plant);
+      tell("plants");
       return new Response(null, { status: 303, headers: { location: "./" } });
     }
 
