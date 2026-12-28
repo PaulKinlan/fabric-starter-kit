@@ -10,7 +10,7 @@ Tell it what you want:
 
 > Read https://fabric-starter-kit.kinlan-test.workers.dev/_fabric first. It says how to build and share an app with the Fabric protocol. Then build me …
 
-It gives you a link where the app runs, without an account. When you want to keep the app, it takes a copy of the whole site to your own server: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-app`. That copy can do all of this too.
+It gives you a link where the app runs, and whoever opens it needs no account. To publish it there, the agent asks you to make one with a passkey, or gives you the app as text to paste at `/_fabric/try#import`. When you want to keep the app, it takes a copy of the whole site to your own server: `git clone https://fabric-starter-kit.kinlan-test.workers.dev my-app`. That copy can do all of this too.
 
 **[AGENTS.md](AGENTS.md)** is what the agent reads. It explains the ideas, the rules and the mistakes to avoid.
 
@@ -53,7 +53,7 @@ Then:
 
 ## Accounts & paired agents
 
-Anyone can make an account at `/_fabric/account` with a name and a passkey. There are no passwords or email addresses. People can download their data, bring it to another copy and delete it. If your site will move to another address, read "One passkey at two addresses" in AGENTS.md first.
+Anyone can make an account at `/_fabric/account` with a name and a passkey. There are no passwords or email addresses. People can download their data, bring it to another copy and delete it. The owner can make other people with an account owners too, so that a lost passkey locks nobody out. If your site will move to another address, read "One passkey at two addresses" in AGENTS.md first.
 
 Agents can pair with a visitor's passkey account using a two-half handshake (no account sharing or cookies):
 
@@ -69,7 +69,7 @@ All fork, pull request, change, account, and agent IDs are random UUIDv4 GUIDs (
 git clone https://<your-site>/ my-app
 cd my-app
 npm install
-npx wrangler deploy --name my-app
+npm run deploy -- --name my-app
 npm run claim -- https://my-app.<your-subdomain>.workers.dev/
 ```
 
@@ -87,7 +87,7 @@ Every app has this from the start, and every fork that runs on the site. The own
 
 ## Where the code lives
 
-`app/` lives in the site. A deploy brings it until someone changes the app on the site. From then on, change it there: a commit to `app/` here does nothing. Everything else lives in this repository, and changes with a deploy.
+`app/` lives in the site. A deploy brings it until someone changes the app on the site, and never after that, also when they undo it. From then on, change it there: a commit to `app/` here does nothing. Everything else lives in this repository, and changes with a deploy.
 
 Check a change to the kernel with `npm run typecheck`. It passes straight after `npm install`: it makes the type definitions and the source bundle that it needs itself.
 
@@ -97,9 +97,11 @@ Validate your local `app/` folder and `wrangler.jsonc` before deploying, check t
 
 ```sh
 npm run validate                                        # local app/ + repo safety checks
-npm run typecheck                                       # the kernel's TypeScript, on a clean checkout
+npm run typecheck                                       # the kernel's TypeScript, plus any JavaScript that opts in with // @ts-check
+npm run lint                                            # ESLint over the JavaScript: browser scripts, tooling, tests, and app
+npm run format:check                                    # Prettier over the whole tree; npx prettier --write <files> formats single files
 npm run validate:app -- examples/garden                 # validate any app folder
-npm run check -- https://example.com/                   # live site protocol & security checks
+npm run check -- https://example.com/                   # live site protocol & security checks. Without an address, the same as validate
 npm run check -- https://example.com/ --all-files --json
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec # run via npx in any project
 npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5efdd37ec https://example.com/
@@ -107,4 +109,13 @@ npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5e
 
 These pinned commands run the commit above, not newer code from the default branch.
 
-`npm test` runs the whole site on an empty database, including validator tests.
+`npm run test:fast` checks the types and all that needs no server, in a few seconds. `npm test` also runs the whole site on an empty database. The resource-limit tests on `wrangler dev` verify the 10-second publish and 30-second hosted-fork response deadlines and assert that the loader is configured with separate CPU/subrequest caps. **`wrangler dev` does not enforce CPU time limits**, and outbound network is disabled for apps, so neither an infinite CPU loop nor a subrequest-heavy module can safely prove those limits locally. To check actual CPU termination, run the opt-in smoke test only on a fresh, disposable HTTPS deployment with an unused owner setup code and `REQUIRE_ACCOUNT_TO_PUBLISH=no`:
+
+```sh
+RESOURCE_LIMIT_SITE=https://your-disposable-worker.example RESOURCE_LIMIT_SETUP_CODE=your-code \
+  node --test tests/resource-limits.deployed.mjs
+```
+
+This test approves a hosted fork, publishes a guarded loop to the live app, checks that each loop is terminated while the owner page answers, and undoes the live publish in `finally`. Never run it against a production site. An aborted client request does **not** count as evidence that the CPU limit worked.
+
+GitHub Actions runs `npm ci`, `npm run typecheck`, `npm run validate` and `npm test` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).

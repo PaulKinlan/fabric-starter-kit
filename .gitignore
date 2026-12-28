@@ -3,3 +3,8 @@ node_modules
 .dev.vars
 worker-configuration.d.ts
 kernel/source.ts
+kernel/source.ts.*
+
+# Made by the fleet's check runs on this VM, never part of the repository.
+fleet-reports/
+pnpm-lock.yaml

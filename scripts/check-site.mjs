@@ -2,9 +2,25 @@
 // Deterministic read-only validator for any live Fabric site.
 // Usage: node scripts/check-site.mjs https://example.com/ [--json] [--strict] [--all-files]
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { isMain, SECRET_PATH_RE } from "./shared.mjs";
 
-const SECRET_PATH_RE = /(^|\/)(\.env(\.(?!example$|sample$|template$).*)?|\.dev\.vars(\.(?!example$|sample$|template$).*)?|\.npmrc|id_rsa(\..*)?)$|\.(pem|key)$/i;
+// checkSite() for a command line: what went wrong in words, and not as a stack.
+export async function checkOrStop(target, options) {
+  const site = URL.parse(target);
+  const stop = (words) => {
+    console.error(words);
+    process.exit(1);
+  };
+  if (!site || !/^https?:$/.test(site.protocol)) stop(`${target} isn't an address. It needs its https://, like https://example.com/`);
+  try {
+    return await checkSite(site.href, options);
+  } catch (error) {
+    if (process.env.DEBUG) throw error;
+    stop(
+      `${site.href} can't be checked: ${error.name === "TimeoutError" ? "it didn't answer in 20 seconds" : (error.cause?.code ?? error.cause?.message ?? error.message)}`,
+    );
+  }
+}
 
 export async function checkSite(urlString, options = {}) {
   const strict = Boolean(options.strict);
@@ -12,8 +28,14 @@ export async function checkSite(urlString, options = {}) {
   const start = new URL(urlString ?? "http://localhost:8787/");
   const checks = [];
   const record = (level, message, detail = "") => checks.push({ level, message, detail });
-  const must = (ok, message, detail = "") => { record(ok ? "PASS" : "FAIL", message, ok ? "" : detail); return ok; };
-  const should = (ok, message, detail = "") => { record(ok ? "PASS" : "WARN", message, ok ? "" : detail); return ok; };
+  const must = (ok, message, detail = "") => {
+    record(ok ? "PASS" : "FAIL", message, ok ? "" : detail);
+    return ok;
+  };
+  const should = (ok, message, detail = "") => {
+    record(ok ? "PASS" : "WARN", message, ok ? "" : detail);
+    return ok;
+  };
   const ask = (address, headers = {}, method = "GET", redirect = "follow") =>
     fetch(address, { method, headers, redirect, signal: AbortSignal.timeout(20_000) });
 
@@ -23,7 +45,11 @@ export async function checkSite(urlString, options = {}) {
   const tag = html.match(/<link\b[^>]*>/gi)?.find((link) => /\brel\s*=\s*["']?fabric\b/i.test(link));
   const found = header ?? /\bhref\s*=\s*["']?([^"'\s>]+)/i.exec(tag ?? "")?.[1];
   must(Boolean(found), "The page says where /_fabric is", 'add Link: </_fabric>; rel="fabric", or the same as a <link>');
-  should((page.headers.get("x-content-type-options") ?? "").toLowerCase() === "nosniff", "Front page sends X-Content-Type-Options: nosniff", `got ${page.headers.get("x-content-type-options") ?? "none"}`);
+  should(
+    (page.headers.get("x-content-type-options") ?? "").toLowerCase() === "nosniff",
+    "Front page sends X-Content-Type-Options: nosniff",
+    `got ${page.headers.get("x-content-type-options") ?? "none"}`,
+  );
 
   const csp = page.headers.get("content-security-policy") ?? "";
   if (csp) {
@@ -38,7 +64,11 @@ export async function checkSite(urlString, options = {}) {
   const at = new URL(found ?? "/_fabric", start);
   const words = await ask(at, { accept: "text/plain" });
   const text = await words.text();
-  must(words.ok && /text\/plain/.test(words.headers.get("content-type") ?? ""), "/_fabric answers in plain words", `${words.status} ${words.headers.get("content-type")}`);
+  must(
+    words.ok && /text\/plain/.test(words.headers.get("content-type") ?? ""),
+    "/_fabric answers in plain words",
+    `${words.status} ${words.headers.get("content-type")}`,
+  );
 
   const machine = await ask(at, { accept: "application/json" });
   const about = await machine.json().catch(() => null);
@@ -46,7 +76,11 @@ export async function checkSite(urlString, options = {}) {
     return summarize(start.href, checks, strict);
   }
   should(Boolean(about.app && about.protocol), "The JSON has `app` and `protocol`", "add them");
-  should(about.protocol === "https://fabric.stevekrouse.com/protocol" || text.includes("fabric.stevekrouse.com/protocol"), "It links to the protocol", "link to https://fabric.stevekrouse.com/protocol");
+  should(
+    about.protocol === "https://fabric.stevekrouse.com/protocol" || text.includes("fabric.stevekrouse.com/protocol"),
+    "It links to the protocol",
+    "link to https://fabric.stevekrouse.com/protocol",
+  );
   should(/\baccept\b/i.test(machine.headers.get("vary") ?? ""), "Caches know that the answer depends on Accept", "add Vary: Accept");
   should(machine.headers.get("access-control-allow-origin") === "*", "Pages on other sites can read it", "add Access-Control-Allow-Origin: *");
 
@@ -56,10 +90,18 @@ export async function checkSite(urlString, options = {}) {
   if (must(Boolean(about.source), "It says where the source is", "`source` is missing")) {
     const files = await (await ask(new URL(about.source, at))).json();
     const paths = Object.keys(files);
-    must(paths.length > 0 && Object.values(files).every((hash) => /^[0-9a-f]{64}$/.test(hash)), "The source is a map of paths to SHA-256", "each value is the SHA-256 of the file, in hex");
+    must(
+      paths.length > 0 && Object.values(files).every((hash) => /^[0-9a-f]{64}$/.test(hash)),
+      "The source is a map of paths to SHA-256",
+      "each value is the SHA-256 of the file, in hex",
+    );
     const leaked = paths.filter((p) => SECRET_PATH_RE.test(p));
     must(leaked.length === 0, "No source file looks like a secret", leaked.join(", "));
-    should(paths.some((p) => /^(readme|agents?|claude)\.md$/i.test(p)), "A README or agent file says how the code is arranged", "add one");
+    should(
+      paths.some((p) => /^(readme|agents?|claude)\.md$/i.test(p)),
+      "A README or agent file says how the code is arranged",
+      "add one",
+    );
 
     const targets = allFiles
       ? paths
@@ -68,12 +110,24 @@ export async function checkSite(urlString, options = {}) {
       const file = await ask(`${new URL(about.source, at)}/${p.split("/").map(encodeURIComponent).join("/")}`);
       const bytes = Buffer.from(await file.arrayBuffer());
       must(createHash("sha256").update(bytes).digest("hex") === files[p], `${p} matches its hash`, `${file.status}`);
-      must(/^text\/plain/.test(file.headers.get("content-type") ?? ""), `${p} is sent as text`, `it is ${file.headers.get("content-type")}, so its scripts could run on the site`);
-      should((file.headers.get("x-content-type-options") ?? "").toLowerCase() === "nosniff", `${p} sends nosniff`, `got ${file.headers.get("x-content-type-options") ?? "none"}`);
+      must(
+        /^text\/plain/.test(file.headers.get("content-type") ?? ""),
+        `${p} is sent as text`,
+        `it is ${file.headers.get("content-type")}, so its scripts could run on the site`,
+      );
+      should(
+        (file.headers.get("x-content-type-options") ?? "").toLowerCase() === "nosniff",
+        `${p} sends nosniff`,
+        `got ${file.headers.get("x-content-type-options") ?? "none"}`,
+      );
     }
   }
 
-  for (const [name, method] of [["data", "GET"], ["pullRequests", "GET"], ["fork", "GET"]]) {
+  for (const [name, method] of [
+    ["data", "GET"],
+    ["pullRequests", "GET"],
+    ["fork", "GET"],
+  ]) {
     if (should(Boolean(about[name]), `It has \`${name}\``, "optional")) {
       const answer = await ask(new URL(about[name], at), { accept: name === "fork" ? "*/*" : "application/json" }, method);
       must(answer.ok, `\`${name}\` answers`, `${answer.status}`);
@@ -88,14 +142,18 @@ export async function checkSite(urlString, options = {}) {
   // Extra deterministic checks for fabric-starter-kit sites (100% read-only).
   const sk = about.starterKit;
   if (sk && typeof sk === "object") {
-    must(/<base\s+href="\/">/i.test(html), "Front page includes <base href=\"/\">", "missing injected <base href=\"/\">");
+    must(/<base\s+href="\/">/i.test(html), 'Front page includes <base href="/">', 'missing injected <base href="/">');
     const swRes = await ask(start, { "service-worker": "script" });
     must(swRes.status === 403, "Service worker scripts are blocked (403)", `got ${swRes.status}`);
 
     const dataRes = await ask(new URL(about.data ?? "/_fabric/data/live", at));
     const dataText = await dataRes.text();
     let dataOk = dataRes.ok && !dataText.includes("~people/");
-    try { JSON.parse(dataText); } catch { dataOk = false; }
+    try {
+      JSON.parse(dataText);
+    } catch {
+      dataOk = false;
+    }
     must(dataOk, "Public data endpoint returns JSON without ~people/", `status ${dataRes.status}`);
 
     const infoRefs = await ask(new URL("/info/refs?service=git-upload-pack", start), {}, "GET", "manual");
@@ -126,7 +184,11 @@ export async function checkSite(urlString, options = {}) {
     }
     if (sk.skill) {
       const skillRes = await ask(new URL(sk.skill, start));
-      must(skillRes.ok && /^text\/plain/i.test(skillRes.headers.get("content-type") ?? ""), "Bundled SKILL.md is served as text/plain", `status ${skillRes.status}`);
+      must(
+        skillRes.ok && /^text\/plain/i.test(skillRes.headers.get("content-type") ?? ""),
+        "Bundled SKILL.md is served as text/plain",
+        `status ${skillRes.status}`,
+      );
     }
     if (sk.try) {
       const tryRes = await ask(new URL(sk.try, start));
@@ -148,18 +210,20 @@ const summarize = (target, checks, strict) => {
 
 export const formatReport = (report) => {
   const lines = report.checks.map((c) => `${c.level} ${c.message}${c.detail ? `: ${c.detail}` : ""}`);
-  lines.push("", report.ok
-    ? `It follows the protocol (${report.passed} passed, ${report.warnings} warnings). This only reads, so try a pull request and a message by hand.`
-    : `${report.failed} to fix (${report.passed} passed, ${report.warnings} warnings).`);
+  lines.push(
+    "",
+    report.ok
+      ? `It follows the protocol (${report.passed} passed, ${report.warnings} warnings). This only reads, so try a pull request and a message by hand.`
+      : `${report.failed} to fix (${report.passed} passed, ${report.warnings} warnings).`,
+  );
   return lines.join("\n");
 };
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
-if (isMain) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith("--")));
   const positional = args.filter((a) => !a.startsWith("--"));
-  const report = await checkSite(positional[0] ?? "http://localhost:8787/", {
+  const report = await checkOrStop(positional[0] ?? "http://localhost:8787/", {
     strict: flags.has("--strict"),
     allFiles: flags.has("--all-files"),
   });
