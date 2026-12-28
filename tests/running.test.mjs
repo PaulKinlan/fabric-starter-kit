@@ -177,3 +177,25 @@ test("the twenty-first change in a day from one network gets 429, and other netw
   assert.equal(await from("2001:db8:1:2:ffff::1"), 429);
   assert.equal(await from("2001:db8:1:3::1"), 201);
 });
+
+test("the file with everything about someone has what the kernel keeps, and no key", async () => {
+  const eve = await site.makeAccount("Eve", undefined, "203.0.113.40"), other = await site.makeAccount("Other", undefined, "203.0.113.41");
+  const { token } = await (await eve.step("agent-create", { name: "Eve's helper" })).json(), json = { "content-type": "application/json" };
+  const sent = await site.post("/_fabric/pull-requests", { note: "Eve's idea", base: 1, changes: app("return new Response('eve');") }, { ...json, authorization: `Bearer ${token}` }), { id, statusUrl } = await sent.json();
+  assert.equal(sent.status, 201);
+  assert.equal((await site.post(`/_fabric/forks/${id}/_fabric/inbox`, "Hello Eve", { cookie: other.cookie, origin: site.site })).status, 202);
+  assert.equal((await site.post("/_fabric/inbox", "From Eve", { authorization: `Bearer ${token}` })).status, 202);
+
+  const take = async ({ cookie }) => (await site.get("/_fabric/account/data", { cookie })).text(), text = await take(eve), { account, kernel, mine } = JSON.parse(text);
+  assert.ok(account.passkeys === 1 && mine);
+  assert.deepEqual(kernel.passkeys.map(({ id }) => id), [eve.key.id]);
+  assert.deepEqual(kernel.agents.map(({ name, revoked }) => [name, revoked]), [["Eve's helper", null]]);
+  assert.deepEqual(kernel.forks.map((fork) => [fork.id, fork.note, fork.status, fork.agent]), [[id, "Eve's idea", "open", "Eve's helper"]]);
+  assert.deepEqual([kernel.messages.sent.map(({ body }) => body), kernel.messages.received.map(({ body }) => body)], [["From Eve"], ["Hello Eve"]]);
+  assert.ok(!text.includes(token) && !text.includes(statusUrl.split("/").at(-1)) && !/public_?key|token|conversation/i.test(JSON.stringify(kernel)));
+  const theirs = JSON.parse(await take(other)).kernel;
+  // Other wrote from the browser, where a message has no name on it. So the site can't tell that it is Other's.
+  assert.deepEqual([theirs.forks, theirs.agents, theirs.messages], [[], [], { sent: [], received: [] }]);
+  // The same file can come back.
+  assert.equal((await eve.step("import", JSON.parse(text))).status, 200);
+});

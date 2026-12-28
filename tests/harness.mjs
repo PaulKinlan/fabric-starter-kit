@@ -2,25 +2,25 @@
 // Not a test itself. Each file that starts one can run alone, and next to the others.
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { existsSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { needWrangler } from "../scripts/shared.mjs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const code = "a-setup-code-for-tests";
-const WRANGLER = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 const freePort = () => new Promise((resolve, no) => { const server = createServer().once("error", no).listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
 
 // `vars` are the settings that a site has in Cloudflare. What the server said is in the error when it doesn't start.
+// They all build kernel/source.ts, so those that run at the same time have to have the same `app`.
 export async function startSite(options = {}) {
   // Between finding a port and using it, another test file can take it. Then this looks for another one.
   for (let more = 3; ; more--) try { return await start(options); } catch (error) { if (!more || !/address already in use/i.test(error.message)) throw error; }
 }
 async function start({ vars = {}, app = "examples/garden", folder = mkdtempSync(join(tmpdir(), "fabric-")) }) {
-  if (!existsSync(WRANGLER)) throw new Error("Wrangler isn't installed here. Run npm install first");
   const port = await freePort(), site = `http://localhost:${port}`, settings = { SETUP_CODE: code, ...(typeof vars === "function" ? vars(port) : vars) };
-  const server = spawn(process.execPath, [WRANGLER, "dev", "--port", String(port), "--inspector-port", String(await freePort()), "--persist-to", folder, ...Object.entries(settings).flatMap(([name, value]) => ["--var", `${name}:${value}`]), "--show-interactive-dev-session=false"], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, APP_FOLDER: app, WRANGLER_SEND_METRICS: "false" } });
+  const server = spawn(process.execPath, [needWrangler(), "dev", "--port", String(port), "--inspector-port", String(await freePort()), "--persist-to", folder, ...Object.entries(settings).flatMap(([name, value]) => ["--var", `${name}:${value}`]), "--show-interactive-dev-session=false"], { cwd: fileURLToPath(new URL("..", import.meta.url)), detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, APP_FOLDER: app, WRANGLER_SEND_METRICS: "false" } });
   let said = "", ended = null;
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (part) => { said = (said + part).slice(-4000); });
   server.on("exit", (status, signal) => { ended = signal ?? status; });

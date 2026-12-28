@@ -4,7 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import { applyChanges, buildPackfile, diffText, gitCommit, gitObject, gitTrees, inApp, inflateLooseGitObject, isUuid, APP, mergeText, parseCommitRefs, parseTreeRefs, readBytes, readChanges, Refused, sha256, type Files } from "./core.ts";
 import { feedOf, GATHER, hookBody, MOST_FAILURES, nextTry, noticeText, QUIET, readHook, type HookInfo, type Kind, type Notice } from "./notices.ts";
 import { groupOf, p75, scrub, stepOf, type Health, type Problem, type ProblemGroup, type Reports } from "./reports.ts";
-import { SOURCE, SOURCE_HASH, STARTER_APP_HASH } from "./source.ts";
+import { SOURCE, SOURCE_HASH } from "./source.ts";
+import { STARTER_APP_HASH } from "./starter.ts";
 import type { AccountActivity, AgentKey, AccountPasskey, AccountPasskeyInfo, Actor, Env, ForkInboxThread, Message, Outcome, OwnerRecord, Pull, ResolvedVisitorAgent, Review, User, Version, VersionDetail, VisitorAgentClaim, VisitorAgentInfo } from "./types.ts";
 
 type PullRow = Omit<Pull, "id" | "words" | "running" | "deployOnly" | "accountId" | "agentName" | "verified"> & {
@@ -1091,7 +1092,22 @@ export class Kernel extends DurableObject<Env> {
   // Everything this site has about someone, in a form that another copy of the app can take.
   async exportAccount(user: User): Promise<string> {
     const [{ at }] = this.rows<{ at: number }>("SELECT at FROM accounts WHERE id = ?", user.id), data = JSON.parse(await within(LONGEST, (await this.liveFacet()).take(user)));
-    return JSON.stringify({ format: "fabric-account-1", account: { ...user, since: new Date(at).toISOString(), passkeys: this.passkeysOf(user.id).length }, ...data }, null, 1);
+    const time = (value: number | null) => value === null ? null : new Date(value).toISOString();
+    // What the kernel keeps. It is to read: only `mine` can be brought back. Addresses that let someone change a fork or read a conversation, and keys, aren't in it.
+    const passkeys = this.passkeyListOf(user.id).map(({ id, label, rpId, at, lastUsed }) => ({ id, label, site: rpId, at: time(at), lastUsed: time(lastUsed) }));
+    const agents = this.rows<{ name: string; scopes: string; at: number; lastUsed: number | null; lastAction: string | null; revoked: number | null }>(
+      "SELECT name, scopes, at, last_used AS lastUsed, last_action AS lastAction, revoked FROM visitor_agents WHERE account = ? ORDER BY at", user.id,
+    ).map((agent) => ({ ...agent, scopes: JSON.parse(agent.scopes), at: time(agent.at), lastUsed: time(agent.lastUsed), revoked: time(agent.revoked) }));
+    const forks = this.rows<{ id: string; kind: string; status: string; note: string; answer: string | null; base: number; version: number | null; agent: string | null; at: number }>(
+      "SELECT public_id AS id, kind, status, note, answer, base, version, agent_name AS agent, at FROM pulls WHERE account_id = ? ORDER BY pulls.id", user.id,
+    ).map((fork) => ({ ...fork, at: time(fork.at) }));
+    const sent = this.rows<{ fork: string | null; body: string; agent: string | null; at: number }>(
+      "SELECT fork_id AS fork, body, agent_name AS agent, at FROM messages WHERE account_id = ? ORDER BY id", user.id,
+    ).map((message) => ({ ...message, at: time(message.at) }));
+    const received = this.rows<{ fork: string; by: string; body: string; at: number }>(
+      "SELECT m.fork_id AS fork, m.by, m.body, m.at FROM messages m JOIN pulls p ON p.public_id = m.fork_id WHERE p.account_id = ? AND m.account_id IS NOT ? ORDER BY m.id", user.id, user.id,
+    ).map((message) => ({ ...message, at: time(message.at) }));
+    return JSON.stringify({ format: "fabric-account-1", account: { ...user, since: time(at), passkeys: passkeys.length }, ...data, kernel: { passkeys, agents, forks, messages: { sent, received } } }, null, 1);
   }
   importMine(user: User, text: string): Promise<Outcome> {
     return outcome(async () => {
