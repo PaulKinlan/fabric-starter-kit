@@ -108,3 +108,5 @@ npx --yes github:PaulKinlan/fabric-starter-kit#86fea15cf62d67838809d252408d5ee5e
 These pinned commands run the commit above, not newer code from the default branch. npm 12 refuses packages from Git unless you allow them, so there it is `npx --yes --allow-git=all github:…`.
 
 `npm run test:fast` checks the types and all that needs no server, in a few seconds, and looks for mistakes with [Biome](https://biomejs.dev) (`npm run lint`). `npm test` runs the whole site on an empty database. `npm run test:browser` opens its pages in Chromium, which `npx playwright install chromium` gets once.
+
+GitHub Actions runs `npm ci`, `npm run typecheck`, `npm run lint`, `npm run validate`, `npm test` and `npm run test:browser` on every pull request and push to `main`, and audits the lockfile every Monday (`.github/workflows/ci.yml`). Dependabot opens a pull request when a dependency has a new version (`.github/dependabot.yml`).
