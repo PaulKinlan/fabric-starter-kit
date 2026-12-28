@@ -8,8 +8,10 @@
   "keep_vars": true,
   // Branch previews would run a branch's kernel, with its bindings, for anyone with the address. Forks run inside the app instead.
   "preview_urls": false,
-  // Copies the repository's own files into the Worker, so that it can publish them.
-  "build": { "command": "node scripts/bundle-source.mjs", "watch_dir": ["app", "kernel/browser"] },
+  // Copies the repository's own files into the Worker, so that it can publish them. watch_dir is the one list of what
+  // that is: `wrangler dev` rebuilds when anything under it changes, and scripts/bundle-source.mjs embeds exactly it.
+  // Everything here, and everything inside these folders, is public: add an entry to publish and watch it at once.
+  "build": { "command": "node scripts/bundle-source.mjs", "watch_dir": ["app", "examples", "kernel", "scripts", "skills", "tests", ".gitignore", ".dev.vars.example", ".nvmrc", "AGENTS.md", "README.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "wrangler.jsonc"] },
   // Optional runtime overrides — omitted here so Deploy to Cloudflare only asks for SETUP_CODE.
   // Safe built-in defaults apply automatically:
   //   APP_SANDBOX: "on" ("off" lets merged app code act as the owner; see AGENTS.md)
