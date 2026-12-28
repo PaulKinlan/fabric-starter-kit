@@ -374,7 +374,7 @@ gh repo create my-app --public --source=. --push</pre>
 <h2>Direct Wrangler deploy</h2><pre>git clone ${escape(gitUrl)} my-app
 cd my-app
 npm install
-npx wrangler deploy --name my-app
+npm run deploy -- --name my-app
 npm run claim -- https://my-app.&lt;your-subdomain&gt;.workers.dev/</pre><p>Runs on the Workers Paid plan because it loads app code dynamically (<code>npm run dev</code> is free locally). Public data is at <a href="/_fabric/data/live">/_fabric/data/live</a> and doesn't come with the clone.</p>
 <h2>In your browser</h2><p><a href="/_fabric/try">Change it and run it here</a>. Nothing is installed, and nobody has to agree.</p>
 <h2>With a coding agent</h2><pre>Read ${escape(origin)}/_fabric first. It says how to fork this app with the Fabric protocol. Then build me a …</pre>`, { open: true, script: "fork-deploy.js", connect: "https://api.github.com" });

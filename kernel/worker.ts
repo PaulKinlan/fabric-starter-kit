@@ -136,7 +136,7 @@ Protocol: ${PROTOCOL}
 
 If someone sent you here to build something, do this:
 
-1. Read ${at}/source/live/AGENTS.md (site rules) and optionally ${at}/source/live/skills/fabric/SKILL.md (installable skill: npx skills add PaulKinlan/fabric-starter-kit). "Rules for \`app/\`" says what an app here can use. ${at}/source/live/examples/garden/index.js is a small one.
+1. Read ${at}/source/live/AGENTS.md (site rules) and optionally ${at}/source/live/skills/fabric/SKILL.md (installable skill: npx skills add PaulKinlan/fabric-starter-kit@86fea15cf62d67838809d252408d5ee5efdd37ec). "Rules for \`app/\`" says what an app here can use. ${at}/source/live/examples/garden/index.js is a small one.
 2. Write the whole app as files in app/, starting with app/index.js. Take away the files in app/ that yours doesn't use.
 3. POST it to ${at}/forks as JSON: {"note": "what this is, in one line", "base": ${id}, "changes": [{"path": "app/index.js", "new": "the whole file"}, {"path": "app/copy.txt", "new": null}]}. Everyone can read what you send, so put nothing private or secret in it.
 4. Give the person \`url\` from the answer. It runs the app at once, in the browser of whoever opens it. What people put into it there is gone when they reload.
