@@ -1,28 +1,19 @@
 // The whole site, on `wrangler dev` with an empty database: what a stranger, the owner and the owner's agent can do.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { gzipSync, inflateSync } from "node:zlib";
 import { checkSite } from "../scripts/check-site.mjs";
+import { b64, code, isBlank, makePasskey, ownApp, sha, startSite } from "./harness.mjs";
 
-const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
-const folder = mkdtempSync(join(tmpdir(), "fabric-"));
-let server, cookie, agent, account;
-
-before(async () => {
-  server = spawn("npx", ["wrangler", "dev", "--port", String(port), "--persist-to", folder, "--var", `SETUP_CODE:${code}`, "--var", "REQUIRE_ACCOUNT_TO_PUBLISH:no", "--show-interactive-dev-session=false"], { detached: true, stdio: "ignore", env: { ...process.env, APP_FOLDER: "examples/garden" } });
-  for (let i = 0; i < 90; i++) {
-    if (await fetch(`${site}/_fabric`).then((r) => r.ok, () => false)) return;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  throw new Error("wrangler dev didn't start");
-});
-after(() => process.kill(-server.pid));
+const { port, site, folder, stop } = await startSite({ vars: { REQUIRE_ACCOUNT_TO_PUBLISH: "no" } });
+let cookie, agent, account;
+after(stop);
 
 const get = (path, headers = {}) => fetch(site + path, { headers, redirect: "manual" });
 const post = (path, body, headers = {}) => fetch(site + path, { method: "POST", redirect: "manual", headers, body: typeof body === "string" || body instanceof URLSearchParams ? body : JSON.stringify(body) });
@@ -36,32 +27,8 @@ const tool = async (name, args = {}, key = agent) => {
 };
 const heading = (old, words) => [{ path: "app/page.html", old, new: words }];
 
-// Whatever is in app/. Once it isn't the blank page any more, the tests leave out what only that page says.
-const ownApp = readdirSync("app", { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${entry.parentPath}/${entry.name}`).map((path) => ({ path, new: readFileSync(path, "utf8") }));
-const isBlank = existsSync("app/copy.txt");
 
-// Passkeys in software: what a phone would answer.
-const sha = (data) => createHash("sha256").update(data).digest(), b64 = (data) => Buffer.from(data).toString("base64url");
-const said = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: site, crossOrigin: false }));
-const makePasskey = () => {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" }), credential = randomBytes(16);
-  const created = (challenge) => {
-    const { x, y } = publicKey.export({ format: "jwk" });
-    const cose = Buffer.concat([Buffer.from("a5010203262001215820", "hex"), Buffer.from(x, "base64url"), Buffer.from("225820", "hex"), Buffer.from(y, "base64url")]);
-    const data = Buffer.concat([sha("localhost"), Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, 16]), credential, cose]);
-    const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461", "hex"), Buffer.from([0x58, data.length]), data]);
-    return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(said("webauthn.create", challenge)), attestationObject: b64(attestation) } };
-  };
-  let counter = 0;
-  const signed = (challenge) => {
-    const count = Buffer.alloc(4);
-    count.writeUInt32BE(++counter, 0);
-    const data = Buffer.concat([sha("localhost"), Buffer.from([0x05]), count]), client = said("webauthn.get", challenge);
-    return { id: b64(credential), rawId: b64(credential), type: "public-key", clientExtensionResults: {}, response: { clientDataJSON: b64(client), authenticatorData: b64(data), signature: b64(sign("sha256", Buffer.concat([data, sha(client)]), privateKey)) } };
-  };
-  return { created, signed };
-};
-const ownerKey = makePasskey(), samKey = makePasskey();
+const ownerKey = makePasskey(site), samKey = makePasskey(site);
 const step = (name, body, origin = site) => post(`/_fabric/admin/sign-in/${name}`, body, { origin });
 
 test("a stranger can find and read the source, and every hash is right", async () => {
@@ -563,7 +530,7 @@ test("human-issued one-time claim code pairs an agent straight from /_fabric/acc
   const firstPkId = /data-remove-passkey="([^"]+)"/.exec(acctHtml)?.[1];
   assert.ok(firstPkId, "passkey list renders passkey ID");
   assert.equal((await accountPost("passkey-remove", { passkeyId: firstPkId }, { cookie: account })).status, 409);
-  const backupKey = makePasskey();
+  const backupKey = makePasskey(site);
   const addOpts = await (await accountPost("new-options", { label: "Backup YubiKey" }, { cookie: account })).json();
   const addRes = await (await accountPost("new", { id: addOpts.id, response: backupKey.created(addOpts.options.challenge) }, { cookie: account })).json();
   assert.equal(addRes.passkey.label, "Backup YubiKey");
@@ -763,7 +730,7 @@ test("per-fork inbox routes messages to the fork owner and paired agents only", 
   const ownedFork = await (await post("/_fabric/forks", JSON.stringify({ note: "Inbox demo fork", base: await live(), changes: heading("Anyone can plant", "Inbox plant") }), { authorization: `Bearer ${agentA.token}`, "content-type": "application/json" })).json();
 
   // Create a second account (Account B) + paired agent to test strict cross-account isolation.
-  const bKey = makePasskey();
+  const bKey = makePasskey(site);
   const bOpts = await (await accountPost("new-options", { name: "Bob" })).json();
   const bCreate = await accountPost("new", { id: bOpts.id, response: bKey.created(bOpts.options.challenge) });
   assert.equal(bCreate.status, 200);
