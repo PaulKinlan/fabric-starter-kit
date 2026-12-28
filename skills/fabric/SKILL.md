@@ -1,6 +1,6 @@
 ---
 name: fabric
-description: Work with sites that implement the Fabric protocol (`/_fabric`, `Link: rel="fabric"`, SHA-256 source manifests, `/_fabric/pull-requests`, `/_fabric/inbox`, `Reply-To:` webhooks, `git clone https://<site>`), build new shareable apps from `PaulKinlan/fabric-starter-kit`, add Fabric incrementally to an existing site, or audit a Fabric site's protocol and security boundaries.
+description: 'Work with sites that implement the Fabric protocol (`/_fabric`, `Link: rel="fabric"`, SHA-256 source manifests, `/_fabric/pull-requests`, `/_fabric/inbox`, `Reply-To:` webhooks, `git clone https://<site>`), build new shareable apps from `PaulKinlan/fabric-starter-kit`, add Fabric incrementally to an existing site, or audit a Fabric site''s protocol and security boundaries.'
 license: Apache-2.0
 compatibility: Agent Skills clients including Antigravity, Claude Code, Codex, Cursor, OpenCode, Pi, and Gemini CLI.
 ---
