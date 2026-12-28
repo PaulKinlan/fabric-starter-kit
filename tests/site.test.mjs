@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { gzipSync } from "node:zlib";
+import { gzipSync, inflateSync } from "node:zlib";
 import { checkSite } from "../scripts/check-site.mjs";
 
 const port = 20_000 + Math.floor(Math.random() * 20_000), site = `http://localhost:${port}`, code = "a-setup-code-for-tests";
@@ -841,13 +841,35 @@ test("deterministic checkSite passes against the live starter site", async () =>
   assert.equal(report.failed, 0);
 });
 
-test("deleting an account takes its data and its sign-in", async () => {
+test("deleting an account takes its data, its sign-in and its name off what stays", async () => {
+  const { account: { id: theirId, name } } = await (await get("/_fabric/account/data", { cookie: account })).json();
+  const lists = async () => [...await (await get("/_fabric/forks")).json(), ...await (await get("/_fabric/pull-requests")).json()];
+  const mine = (await lists()).filter(({ accountId }) => accountId === theirId);
+  assert.ok(mine.length && mine.every(({ by }) => by.startsWith(name)));
+  const { claimCode } = await (await accountPost("claim-code", {}, { cookie: account })).json();
+  const { token } = await (await post("/_fabric/agents/claim", { claimCode, name: "last-bot" })).json();
+  const asked = new URL((await post("/_fabric/inbox", "From someone who leaves", { authorization: `Bearer ${token}` })).headers.get("location")).pathname;
+  assert.ok((await (await get(asked)).text()).startsWith(name));
+  const toFork = await post(`/_fabric/forks/${mine[0].id}/_fabric/inbox`, "For the fork's owner alone");
+  const head = async () => (await (await get(`/_fabric/git/forks/${mine[0].id}/info/refs`)).text()).split("\t")[0], commit = await head(), object = (id) => get(`/_fabric/git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
+  assert.equal((await object(commit)).status, 200);
+
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /2 people have/);
   assert.equal((await accountPost("delete", {})).status, 401);
   assert.equal((await accountPost("delete", {}, { cookie: account })).status, 200);
   assert.match(await (await get("/_fabric/admin", { cookie })).text(), /1 person has/);
   assert.equal((await get("/_fabric/account/data", { cookie: account })).status, 401);
   assert.doesNotMatch(await (await get("/")).text(), /Planted by/);
+  const after = (await lists()).filter(({ id }) => mine.some((one) => one.id === id));
+  assert.equal(after.length, mine.length, "what they published stays");
+  assert.ok(after.every(({ by, accountId, agentName, verified }) => by === "someone" && accountId === null && agentName === null && verified === false));
+  assert.equal(await (await get(asked)).text(), "sender: From someone who leaves\n");
+  assert.equal((await get(new URL(toFork.headers.get("location")).pathname)).status, 404);
+  assert.doesNotMatch(await (await get("/_fabric/admin", { cookie })).text(), /For the fork.{1,5}s owner alone/, "what was for them alone doesn't go to the site's owner");
+  assert.equal((await object(commit)).status, 404, "the commit with their name");
+  const nameless = inflateSync(Buffer.from(await (await object(await head())).arrayBuffer())).toString();
+  assert.match(nameless, /author someone </);
+
   const again = await (await accountPost("options", {})).json();
   assert.equal((await accountPost("check", { id: again.id, response: samKey.signed(again.options.challenge) })).status, 403);
 });

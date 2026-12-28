@@ -194,6 +194,11 @@ export class Kernel extends DurableObject<Env> {
         for (const prefix of ["sign-in:challenge:", "sign-in:account-challenge:", "sign-in:owner-pk-challenge:"]) for (const [key] of [...ctx.storage.kv.list({ prefix, limit: 10_000 })]) ctx.storage.kv.delete(key);
         ctx.storage.kv.put("challenges-moved", true);
       }
+      // Accounts that were deleted before deleting took the name off.
+      if (!ctx.storage.kv.get("names-taken-off")) {
+        for (const { id } of this.rows<{ id: string }>("SELECT account_id AS id FROM pulls WHERE account_id IS NOT NULL UNION SELECT account_id FROM messages WHERE account_id IS NOT NULL EXCEPT SELECT id FROM accounts")) this.takeNameOff(id);
+        ctx.storage.kv.put("names-taken-off", true);
+      }
       await this.takeDeploy();
     });
     // Answered without waking this object.
@@ -282,8 +287,15 @@ export class Kernel extends DurableObject<Env> {
     for (const { id, bytes } of [...trees, commit]) this.rows("INSERT OR IGNORE INTO objects VALUES (?, ?)", id, bytes as unknown as ArrayBuffer);
     const id = (base ?? 0) + 1;
     this.rows("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?)", id, JSON.stringify(sorted), note, by, at, commit.id);
-    this.rows("UPDATE pulls SET commit_id = NULL WHERE commit_id IS NOT NULL");
+    this.forgetCommits("commit_id IS NOT NULL");
     return id;
+  }
+
+  // A fork's commit has its author's name in it, and it is made again when someone clones. So an old one goes, and doesn't stay to be read.
+  private forgetCommits(which: string, ...args: SqlStorageValue[]) {
+    this.rows(`DELETE FROM objects WHERE id IN (SELECT commit_id FROM pulls WHERE commit_id IS NOT NULL AND ${which}) AND id NOT IN (SELECT commit_id FROM versions)`, ...args);
+    this.rows(`UPDATE pulls SET commit_id = NULL WHERE ${which}`, ...args);
+    this.packs.clear();
   }
 
   // Changes that the running site can take: only to app/, and only code that answers.
@@ -515,8 +527,9 @@ export class Kernel extends DurableObject<Env> {
       // The owner's own forks need nobody's permission. They run in the same sandbox as any other.
       const allowed = isOwner ? revision : null;
       if (mine) {
+        this.forgetCommits("id = ?", mine.id);
         this.rows(
-          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END, commit_id = NULL WHERE id = ?",
+          "UPDATE pulls SET base = ?, files = ?, revision = ?, note = ?, allowed = ?, by = ?, account_id = COALESCE(?, account_id), agent_name = COALESCE(?, agent_name), verified = CASE WHEN ? = 1 THEN 1 ELSE verified END WHERE id = ?",
           base, files && JSON.stringify(files), revision, note || mine.note, allowed, authorLabel, actor?.accountId ?? null, actor?.agentName ?? null, isVerified, mine.id,
         );
         return { id: mine.public_id, token };
@@ -1022,9 +1035,19 @@ export class Kernel extends DurableObject<Env> {
         await this.failed("forget", error);
         throw new Refused(500, "The app couldn't delete the data, so the account is still there. Ask the site's owner");
       }
-      for (const [table, column] of [["visitor_agents", "account"], ["visitor_agent_claims", "account"], ["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
+      this.takeNameOff(id);
+      for (const [table, column] of [["visitor_agents", "account"], ["visitor_agent_claims", "account"], ["visitor_agent_claims", "requested_account"], ["sessions", "account"], ["account_passkeys", "account"], ["accounts", "id"]]) this.rows(`DELETE FROM ${table} WHERE ${column} = ?`, id);
       return { ok: true };
     });
+  }
+
+  // What someone published stays, since others may use it, but without who made it. What others wrote to the owner of a fork was for that
+  // person alone. It goes, because the inbox of a fork that nobody owns is the site owner's.
+  private takeNameOff(account: string) {
+    this.rows("DELETE FROM messages WHERE fork_id IN (SELECT public_id FROM pulls WHERE account_id = ?)", account);
+    this.rows("UPDATE messages SET by = CASE WHEN is_reply = 0 THEN 'sender' ELSE 'someone' END, account_id = NULL, agent_name = NULL, verified = 0 WHERE account_id = ?", account);
+    this.forgetCommits("account_id = ?", account);
+    this.rows("UPDATE pulls SET by = 'someone', account_id = NULL, agent_name = NULL, verified = 0 WHERE account_id = ?", account);
   }
 
   // --- Health: what went wrong, and how fast it was. See kernel/reports.ts ---

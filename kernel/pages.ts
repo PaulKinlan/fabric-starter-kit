@@ -46,6 +46,8 @@ const privacy = `<ul>
 <li>The app learns your name and a number for you that is different on every site.</li>
 <li>The site's owner can read what you keep here. So can the app's code, and the owner decides what that code is.</li>
 <li>What you share with others in the app is theirs to see. The app decides what that is.</li>
+<li>If you delete your account, your data goes, and so do the messages that others sent to your forks. Forks, pull requests and messages that you sent stay without your name. Copies that others took keep it.</li>
+<li>While a page waits for news from the app, this site keeps its network address, and forgets it when the page closes.</li>
 <li>Its pages <a href="/_fabric/reports">report errors and speed</a>, without your name. You can turn that off.</li>
 </ul>`;
 
