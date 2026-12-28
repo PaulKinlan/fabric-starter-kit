@@ -192,7 +192,7 @@ It runs on Cloudflare: a Worker, one Durable Object with SQLite, and Worker Load
 | `kernel/pages.ts`, `kernel/browser/` | the kernel's own pages. `fork.html` runs a fork in a browser |
 | `kernel/starter.ts` | the hash of the blank page. `npm run starter` renews it, only when that page itself changes |
 | `scripts/bundle-source.mjs` | copies the source into the Worker, before each deploy |
-| `scripts/check-site.mjs`, `scripts/validate-app.mjs` | check any site against the protocol, and `app/` against its rules |
+| `scripts/check.mjs`, `scripts/check-site.mjs`, `scripts/validate-app.mjs` | the local gate behind `npm run check`, check any site against the protocol, and `app/` against its rules |
 | `skills/fabric/SKILL.md` | a short version for agents that work in other folders |
 
 `kernel/source.ts` and `worker-configuration.d.ts` are made by scripts. Don't edit them.
@@ -205,9 +205,9 @@ Before you write anything, ask the person three things. Do they have a Cloudflar
 2. `npm install`, then put a `SETUP_CODE` of at least 12 characters in `.dev.vars`, and `npm run dev`.
 3. Replace `app/` with what the person wants, under the rules above. Take away the files of the blank page. Keep a visible link to `/_fabric/try` or `/_fabric/fork`, and one to the protocol. Change `README.md`, so that it is about this site.
 4. Decide who may send a change. By default it needs an account, so the owner sees who sent it. With `REQUIRE_ACCOUNT_TO_PUBLISH` set to `no` under `vars` in `wrangler.jsonc`, anyone's agent can send one at once. The comments there list the other settings and their defaults.
-5. `npm run typecheck && npm run validate && npm test`. `typecheck` makes the types and the source bundle that it needs, so it passes on a clean checkout; it also strict-checks the JavaScript that asks for it with `// @ts-check`. `validate` checks `app/` against the rules above. The tests check the kernel with `examples/garden/`, and that your `app/` starts. While you work, `npm run test:fast` does what needs no server, with the types, in a few seconds, and `npm run test:site` does the rest. After a change to `kernel/browser/`, also run `npm run test:browser`: it opens the pages in Chromium, which `npx playwright install chromium` gets once. They don't know what your app should do, so go through "Before you say that it works". CI also runs `npm run lint` and `npm run format:check` — `npm run format` writes the formatting [Biome](https://biomejs.dev) wants, and `biome.json` has the rules for both.
+5. `npm run check && npm test` — what CI runs on a pull request, next to the browser tests. `check` looks at this checkout: the rules for `app/`, then the types (strict-checking the JavaScript that asks for it with `// @ts-check`), the lint, the formatting and the tests that need no server, in a few seconds. `npm test` adds the site on an empty database (`test:site` runs that part alone). After a change to `kernel/browser/`, also run `npm run test:browser`: it opens the pages in Chromium, which `npx playwright install chromium` gets once. `npm run format` writes the formatting the check wants. [Biome](https://biomejs.dev) does both that and the lint, and `biome.json` has its rules. They don't know what your app should do, so go through "Before you say that it works".
 6. Commit. Ask the person before you deploy. `npx wrangler whoami` says which account it goes to, and `npx wrangler login` signs in. `npm run deploy`, then `npm run claim -- https://<site>/`. The code goes to the Worker that a `workers.dev` address names, and otherwise to the one in `wrangler.jsonc`, or to `--name`. Give the person the link it prints, and nobody else. They open it and make their passkey.
-7. `npm run check -- https://<site>/`. Then send a pull request and a message by hand, and see that both reach the owner page.
+7. `npm run check:site -- https://<site>/`. Then send a pull request and a message by hand, and see that both reach the owner page.
 
 ## Working on a live site
 
