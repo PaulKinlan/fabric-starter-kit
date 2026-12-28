@@ -37,8 +37,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - run: npm run types # Makes worker-configuration.d.ts, which .gitignore keeps out and typecheck needs (#14).
-      - run: npm run typecheck
+      - run: npm run typecheck # Makes the types and the source bundle it needs, so it passes on a clean checkout.
       - run: npm run validate
       - run: npm test
 
