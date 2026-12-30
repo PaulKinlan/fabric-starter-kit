@@ -208,6 +208,26 @@ test("pages that look the same to everyone can be read by other sites, and those
   assert.match(voice.headers.get("link"), /<\/_fabric>; rel="fabric"/);
 });
 
+test("a path that starts with // can't stop the app front door with a kernel 500", async () => {
+  const { request } = await import("node:http"),
+    { port } = site;
+  // A scanner asks for these (issue #114). fetch() keeps the path as it is, so this asks by hand.
+  const raw = (path) =>
+    new Promise((resolve, no) =>
+      request({ port, host: "localhost", path }, (answer) => {
+        answer.resume();
+        resolve(answer.statusCode);
+      })
+        .once("error", no)
+        .end(),
+    );
+  // The kernel used to hand the app `new URL(path + search, origin)`, which reads a path that starts
+  // with "//" as an address with another host, and throws on "//" itself: the site answered 500 ("The app
+  // stopped") and logged an error, where the app's own answer (here: its 404) belongs.
+  for (const path of ["//", "//wp-content/themes/purevision/scripts/admin/uploadify/uploadify.css", "//[bad", "//host:99999/"])
+    assert.notEqual(await raw(path), 500, path);
+});
+
 test("a source address leads to the files of the source and to nothing else", async () => {
   const { request } = await import("node:http"),
     { port } = site;
