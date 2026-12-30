@@ -122,7 +122,11 @@ function forApp(request: Request, path: string): Request {
   const url = new URL(request.url),
     headers = new Headers();
   for (const name of ["accept", "accept-language", "content-type"]) if (request.headers.has(name)) headers.set(name, request.headers.get(name)!);
-  return new Request(new URL(path + url.search, url.origin), {
+  // The origin goes in front by hand: with `new URL(path, url.origin)`, a path from the request that starts with "//"
+  // (a scanner asks for `https://site//...`) is read as an address with another host, and throws on "//" itself —
+  // a 500 with "The app stopped" where the app's own answer belongs (issue #114). Any http(s) pathname starts with
+  // "/" and keeps no "#" or control character, so the join below always parses and never leaves this origin.
+  return new Request(new URL(url.origin + path + url.search), {
     method: request.method === "HEAD" ? "GET" : request.method,
     headers,
     body: request.body,
